@@ -27,7 +27,7 @@ class MowerSettingsActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var displayWarning: TextView
     private lateinit var idleButton: Button
-    private var idleAction = "idle"
+    private lateinit var idleAction: NativeRuntimeClient.IdleAction
     private val idleValues = listOf("idle", "home", "exit")
     private val idleLabels = arrayOf("无操作", "返回游戏首页", "退出游戏")
     private val switches = linkedMapOf<String, Switch>()
@@ -91,11 +91,12 @@ class MowerSettingsActivity : Activity() {
         }
         content.addView(appearanceButton, LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(12) })
         idleButton = action("任务结束后（启动服务后修改）") {
+            val displayed = idleAction
             AlertDialog.Builder(this).setTitle("任务结束后")
-                .setSingleChoiceItems(idleLabels, idleValues.indexOf(idleAction)) { dialog, index ->
+                .setSingleChoiceItems(idleLabels, idleValues.indexOf(displayed.value)) { dialog, index ->
                     dialog.dismiss()
                     execute {
-                        NativeRuntimeClient.saveIdleAction(idleValues[index])
+                        NativeRuntimeClient.saveIdleAction(idleValues[index], displayed.generation)
                         "已保存 Mower 任务收尾设置，下次任务结束时按原调度逻辑执行。"
                     }
                 }.setNegativeButton("取消", null).show()
@@ -362,7 +363,7 @@ class MowerSettingsActivity : Activity() {
         scope.launch {
             try {
                 idleAction = withContext(Dispatchers.IO) { NativeRuntimeClient.idleAction() }
-                idleButton.text = "任务结束后：${idleLabels[idleValues.indexOf(idleAction)]}"
+                idleButton.text = "任务结束后：${idleLabels[idleValues.indexOf(idleAction.value)]}"
                 idleButton.isEnabled = !busy
             } catch (_: Exception) { idleButton.text = "任务结束后（Mower 暂未响应）" }
         }
