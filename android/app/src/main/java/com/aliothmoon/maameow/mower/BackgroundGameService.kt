@@ -47,6 +47,9 @@ class BackgroundGameService : RemoteService.Stub() {
                 val power = com.aliothmoon.maameow.remote.internal.PowerController
                 power.setFakeScreenPower(p.getBoolean("on"))
             }
+            "display_status" -> org.json.JSONObject()
+                .put("display_id", BackgroundDisplay.getDisplayId())
+                .put("display_valid", BackgroundDisplay.isDisplayValid())
             "game_status" -> {
                 val pkg = p.getString("package"); require(allowed(pkg))
                 val alive = isAppAlive(pkg) == 1
