@@ -8,6 +8,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.lang.reflect.Proxy
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,6 +58,7 @@ class VdmSettingsAndBridgeTest {
 
     private fun verifyAuthenticatedPrepare(expectedMode: Int?) {
         val modes = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val displayProbes = AtomicInteger()
         val component = java.io.File(context.filesDir, "mower-data/maa-component.sha256")
         component.parentFile!!.mkdirs(); component.writeText("a".repeat(64))
         val binder = Binder()
@@ -65,6 +67,12 @@ class VdmSettingsAndBridgeTest {
             when (method.name) {
                 "asBinder" -> binder
                 "maaRpc" -> "{\"ok\":true,\"result\":{\"component_hash\":\"\"}}"
+                "systemRpc" -> {
+                    check(JSONObject(args!![0] as String).getString("action") == "display_status")
+                    displayProbes.incrementAndGet()
+                    JSONObject().put("ok", true).put("result",
+                        JSONObject().put("display_id", -1).put("display_valid", false)).toString()
+                }
                 "setVirtualDisplayMode" -> { modes += args!![0] as Int; false }
                 "stopVirtualDisplay" -> null
                 else -> error("Unexpected backend operation: ${method.name}")
@@ -89,7 +97,9 @@ class VdmSettingsAndBridgeTest {
             assertFalse(call(null).getBoolean("ok"))
             assertFalse(call("wrong-token").getBoolean("ok"))
             assertTrue(modes.isEmpty())
+            assertEquals(0, displayProbes.get())
             assertFalse(call("current-session-token").getBoolean("ok"))
+            assertEquals(if (expectedMode == null) 0 else 1, displayProbes.get())
             assertEquals(expectedMode?.let { listOf(it) } ?: emptyList<Int>(), modes)
         } finally {
             service.set(RemoteServiceManager, null)
