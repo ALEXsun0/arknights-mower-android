@@ -4,18 +4,25 @@ package com.aliothmoon.maameow.mower
 class GameAudioSession(
     private val read: (String) -> String,
     private val write: (String, String) -> Unit,
+    private val journal: ((Map<String, String>) -> Unit)? = null,
 ) {
     private val originals = linkedMapOf<String, String>()
+
+    internal fun recover(saved: Map<String, String>) {
+        originals.putAll(saved)
+        restoreAll()
+    }
 
     @Synchronized fun set(packageName: String, mode: String): String {
         if (mode == "ignore" && packageName !in originals) {
             val original = restoredGameAudioMode(read(packageName))
             if (original != "ignore") originals[packageName] = original
         }
+        if (mode == "ignore") journal?.invoke(originals)
         write(packageName, mode)
         val actual = read(packageName)
         check(actual == mode) { "游戏声音权限修改未生效" }
-        if (mode != "ignore") originals.remove(packageName)
+        if (mode != "ignore" && originals.remove(packageName) != null) journal?.invoke(originals)
         return actual
     }
 
@@ -29,6 +36,7 @@ class GameAudioSession(
                     check(read(pkg) == original) { "游戏声音恢复未生效：$pkg" }
                 }
                 originals.remove(pkg)
+                journal?.invoke(originals)
             } catch (error: Exception) {
                 failure = error
             }

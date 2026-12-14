@@ -1,4 +1,5 @@
 #include "bridge_frame_buffer.h"
+#include "bridge_capture.h"
 
 #include <android/bitmap.h>
 
@@ -239,21 +240,21 @@ void ReleaseFrameBuffers() {
     g_frame_count.store(0, std::memory_order_release);
 }
 
-bool WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
+FrameWriteResult WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
     if (!buffer || !g_frame_buffers_initialized.load(std::memory_order_acquire)) {
-        return false;
+        return FrameWriteResult::Invalid;
     }
 
     FrameBuffer *target = AcquireWriteBuffer();
     if (!target) {
-        return false;
+        return FrameWriteResult::Busy;
     }
 
     void *srcAddr = nullptr;
     if (AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr,
                              &srcAddr) != 0) {
         MarkBufferFree(target);
-        return false;
+        return FrameWriteResult::Invalid;
     }
 
     AHardwareBuffer_Desc desc;
@@ -264,15 +265,13 @@ bool WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
 
     target->frame_count = g_frame_count.fetch_add(1, std::memory_order_acq_rel) + 1;
     CommitWriteBuffer(target);
-    return true;
-}
-
-int64_t GetFrameCount() {
-    return g_frame_count.load(std::memory_order_acquire);
+    return FrameWriteResult::Written;
 }
 
 BRIDGE_API FrameInfo GetLockedPixels() {
     FrameInfo result = {0};
+    std::lock_guard<std::mutex> lock(g_callbackMutex);
+    if (!PrepareFrameForReadLocked()) return result;
     const FrameBuffer *frame = LockCurrentFrame();
     if (!frame) {
         return result;

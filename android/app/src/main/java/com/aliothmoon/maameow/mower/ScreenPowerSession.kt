@@ -11,7 +11,8 @@ internal class ScreenPowerSession(
     private var generation = 0
     private var requestedOff = false
     // 串行执行器更新补偿状态；关屏调用失败也可能已经影响部分物理屏幕。
-    @Volatile private var restorePending = false
+    @Volatile internal var restorePending = false
+        private set
 
     @Synchronized fun turnOff(manual: Boolean = false, onFailure: () -> Unit = {}) {
         if (manuallyOff) return

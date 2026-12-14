@@ -28,4 +28,5 @@ interface RemoteService {
     String pollUnlockRecording() = 21;
     void cancelUnlockRecording() = 22;
     void setTouchMonitor(ITouchEventCallback callback) = 23;
+    oneway void setPreviewPip(boolean pip) = 24;
 }

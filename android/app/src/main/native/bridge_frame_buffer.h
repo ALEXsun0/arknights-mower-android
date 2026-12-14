@@ -25,7 +25,9 @@ void InitFrameBuffers(int width, int height);
 
 void ReleaseFrameBuffers();
 
-bool WriteHardwareBufferToFrame(AHardwareBuffer *buffer);
+enum class FrameWriteResult { Written, Busy, Invalid };
+
+FrameWriteResult WriteHardwareBufferToFrame(AHardwareBuffer *buffer);
 
 jobject CreateFrameBufferBitmap(JNIEnv *env);
 
