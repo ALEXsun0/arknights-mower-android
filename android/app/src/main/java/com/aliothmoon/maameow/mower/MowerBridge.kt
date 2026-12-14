@@ -177,6 +177,8 @@ class MowerBridge(private val context: Context, private val token: String,
         return JSONObject().put("activated", activated).put("component_hash", installed)
     }
 
+    private fun displayStatus(s: RemoteService): JSONObject = system(s, "display_status") as JSONObject
+
     private fun prepare(p: JSONObject): JSONObject {
         val useVdm = settings.enabled("use_vdm")
         require(!useVdm || android.os.Build.VERSION.SDK_INT >= 34) { "VDM 需要 Android 14 或更高版本" }
@@ -190,21 +192,50 @@ class MowerBridge(private val context: Context, private val token: String,
             check(reloadCore(hash).getBoolean("activated")) { "MAA 核心等待空闲切换，请结束当前任务或手动操作后重新连接" }
             return prepare(p)
         }
-        if (prepared && current.asBinder() == serviceBinder && requested == packageName) return status()
+        val sameService = prepared && current.asBinder() == serviceBinder
+        val currentDisplay = displayStatus(current)
+        val currentId = currentDisplay.getInt("display_id")
+        val displayValid = currentId > 0 && currentDisplay.getBoolean("display_valid")
+        check(!MowerService.stopping) { "Mower 服务正在停止" }
+        if (sameService && requested == packageName && displayValid && currentId == displayId) return status()
+
+        val replaceDisplay = !displayValid && (currentId > 0 || sameService)
+        if (replaceDisplay || (sameService && currentId != displayId)) {
+            check(!coreState.optBoolean("running")) { "MAA 正在运行，请先停止当前任务再重新连接后台显示器" }
+            check(!MowerService.manual && !MowerService.previewing && !MowerService.unlocking) {
+                "请退出游戏画面或结束解锁后再重新连接后台显示器"
+            }
+        }
+
         prepared = false
-        restoreAudio(current)
-        recoveredBinder = current.asBinder()
-        check(current.setVirtualDisplayMode(if (useVdm) 3 else 2)) { "后台显示模式设置失败，请停止并重新启动服务；VDM 需要 Android 14 或更高版本" }
-        current.setVirtualDisplayResolution(1920, 1080, 320)
-        displayId = current.startVirtualDisplay()
-        check(displayId > 0) { "无法创建后台游戏显示器" }
-        val component = java.io.File(context.filesDir, "mower-data/maa-component.zip")
-        check(current.installCore(ParcelFileDescriptor.open(component, ParcelFileDescriptor.MODE_READ_ONLY), hash))
+        displayId = -1
+        val reuseDisplay = sameService && requested == packageName && displayValid
+        val targetId = if (reuseDisplay) {
+            currentId
+        } else {
+            restoreAudio(current)
+            recoveredBinder = current.asBinder()
+            if (replaceDisplay) current.stopVirtualDisplay()
+            check(current.setVirtualDisplayMode(if (useVdm) 3 else 2)) { "后台显示模式设置失败，请停止并重新启动服务；VDM 需要 Android 14 或更高版本" }
+            current.setVirtualDisplayResolution(1920, 1080, 320)
+            val startedId = current.startVirtualDisplay()
+            check(startedId > 0) { "无法创建后台游戏显示器" }
+            val component = java.io.File(context.filesDir, "mower-data/maa-component.zip")
+            check(current.installCore(ParcelFileDescriptor.open(component, ParcelFileDescriptor.MODE_READ_ONLY), hash))
+            startedId
+        }
         val connected = JSONObject(current.maaRpc(JSONObject().put("method", "maa_prepare")
             .put("params", JSONObject().put("bridge_library", java.io.File(context.applicationInfo.nativeLibraryDir, "libbridge.so").path)).toString()))
         check(connected.getBoolean("ok")) { connected.optString("error") }
+        val confirmedDisplay = displayStatus(current)
+        check(confirmedDisplay.getInt("display_id") == targetId && confirmedDisplay.getBoolean("display_valid")) {
+            "重新连接期间后台显示器已失效，请重试"
+        }
+        check(!MowerService.stopping) { "Mower 服务正在停止" }
         packageName = requested
         serviceBinder = current.asBinder()
+        displayId = targetId
+        nextGameProbe = 0L
         prepared = true
         return status()
     }

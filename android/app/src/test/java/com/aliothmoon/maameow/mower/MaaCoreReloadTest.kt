@@ -40,6 +40,11 @@ class MaaCoreReloadTest {
         var running = false
         var gameAlive = false
         var installed = ""
+        var displayId = -1
+        var displayValid = false
+        var nextDisplayId = generation + 10
+        var failMaaPrepare = false
+        var invalidateDuringMaaPrepare = false
         val remote = Proxy.newProxyInstance(RemoteService::class.java.classLoader,
             arrayOf(RemoteService::class.java)) { _, method, args ->
             backendCalls++
@@ -50,7 +55,14 @@ class MaaCoreReloadTest {
                     val result: Any = when (request.getString("method")) {
                         "maa_status" -> JSONObject().put("component_hash", loaded).put("running", running)
                             .put("version", if (loaded.isEmpty()) "unloaded" else "v6.$generation")
-                        "maa_prepare" -> { events += "load:$generation"; loaded = installed; "v6.$generation" }
+                        "maa_prepare" -> {
+                            check(!failMaaPrepare) { "MAA Android 控制器连接失败" }
+                            events += "load:$generation"
+                            loaded = installed
+                            if (invalidateDuringMaaPrepare) displayValid = false
+                            "v6.$generation"
+                        }
+                        "maa_stop" -> { running = false; true }
                         "maa_reset" -> 0
                         else -> error("Unexpected MAA call: $request")
                     }
@@ -59,12 +71,32 @@ class MaaCoreReloadTest {
                 "installCore" -> { (args!![0] as ParcelFileDescriptor).close(); installed = args[1] as String; true }
                 "isAppAlive" -> if (gameAlive) 1 else 0
                 "setVirtualDisplayMode" -> true
-                "setVirtualDisplayResolution", "stopVirtualDisplay" -> null
-                "startVirtualDisplay" -> { events += "display:$generation"; generation + 10 }
-                "touchDown", "touchMove", "touchUp" -> {
-                    events += "${method.name}:${args!!.joinToString()}"
+                "setVirtualDisplayResolution" -> null
+                "systemRpc" -> {
+                    check(JSONObject(args!![0] as String).getString("action") == "display_status")
+                    JSONObject().put("ok", true).put("result",
+                        JSONObject().put("display_id", displayId).put("display_valid", displayValid)).toString()
+                }
+                "stopVirtualDisplay" -> {
+                    events += "stop-display:$displayId"
+                    displayId = -1
+                    displayValid = false
                     null
                 }
+                "startVirtualDisplay" -> {
+                    if (displayId < 0) {
+                        events += "display:$generation"
+                        displayId = nextDisplayId++
+                        displayValid = true
+                    }
+                    displayId
+                }
+                "touchDown", "touchMove", "touchUp" -> {
+                    events += "${method.name}:${args!!.joinToString()}"
+                    check(displayValid) { "触控按下失败：display=$displayId" }
+                    null
+                }
+                "touchCancel" -> null
                 "mowerGame" -> { events += "game:$generation"; gameAlive = true; true }
                 else -> error("Unexpected backend call: ${method.name}")
             }
@@ -133,6 +165,88 @@ class MaaCoreReloadTest {
         assertTrue(motion(JSONObject("""{"kind":"UP","points":[[120,220]]}""")))
         assertEquals(listOf("touchDown:100, 200, 0", "touchMove:110, 210, 0",
             "touchMove:120, 220, 0", "touchUp:120, 220, 0"), events)
+    }
+
+    @Test fun prepareReplacesInvalidDisplayWithoutReplayingFailedTap() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        current.displayValid = false
+        events.clear()
+        val failedTap = call("tap", params = JSONObject().put("x", 100).put("y", 200))
+        assertFalse(failedTap.getBoolean("ok"))
+        assertEquals(listOf("touchDown:100, 200, 0"), events)
+
+        val prepared = call("prepare")
+        assertTrue(prepared.toString(), prepared.getBoolean("ok"))
+        assertEquals(12, prepared.getJSONObject("result").getInt("display_id"))
+        assertEquals(listOf("touchDown:100, 200, 0", "stop-display:11", "display:1", "load:1"), events)
+
+        events.clear()
+        assertTrue(call("prepare").getBoolean("ok"))
+        assertTrue(events.isEmpty())
+        assertEquals(0, serviceRestarts)
+    }
+
+    @Test fun prepareKeepsControllerAvailableToStopMaaWhenInvalidDisplayCannotBeReplaced() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        current.running = true
+        events.clear()
+        assertTrue(call("prepare").getBoolean("ok"))
+        assertTrue(events.isEmpty())
+
+        current.displayValid = false
+        assertFalse(call("prepare").getBoolean("ok"))
+        assertTrue(events.isEmpty())
+        assertTrue(call("maa_stop").getBoolean("ok"))
+        assertTrue(call("prepare").getBoolean("ok"))
+        assertEquals(listOf("stop-display:11", "display:1", "load:1"), events)
+    }
+
+    @Test fun prepareRebindsToDifferentValidDisplayWithoutReplacingIt() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        current.displayId = 20
+        events.clear()
+
+        val prepared = call("prepare")
+        assertTrue(prepared.toString(), prepared.getBoolean("ok"))
+        assertEquals(20, prepared.getJSONObject("result").getInt("display_id"))
+        assertEquals(listOf("load:1"), events)
+    }
+
+    @Test fun failedRebindLeavesDisplayAvailableForNextPrepare() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        current.displayValid = false
+        current.failMaaPrepare = true
+        events.clear()
+
+        assertFalse(call("prepare").getBoolean("ok"))
+        assertFalse(call("status").getJSONObject("result").getBoolean("prepared"))
+        assertEquals(listOf("stop-display:11", "display:1"), events)
+
+        current.failMaaPrepare = false
+        val prepared = call("prepare")
+        assertTrue(prepared.toString(), prepared.getBoolean("ok"))
+        assertEquals(12, prepared.getJSONObject("result").getInt("display_id"))
+        assertEquals(listOf("stop-display:11", "display:1", "load:1"), events)
+    }
+
+    @Test fun prepareDoesNotPublishDisplayThatBecomesInvalidWhileMaaConnects() {
+        current.invalidateDuringMaaPrepare = true
+
+        assertFalse(call("prepare").getBoolean("ok"))
+        assertFalse(call("status").getJSONObject("result").getBoolean("prepared"))
+
+        current.invalidateDuringMaaPrepare = false
+        val prepared = call("prepare")
+        assertTrue(prepared.toString(), prepared.getBoolean("ok"))
+        assertEquals(12, prepared.getJSONObject("result").getInt("display_id"))
+        assertEquals(listOf("display:1", "load:1", "stop-display:11", "display:1", "load:1"), events)
+    }
+
+    @Test fun displayStatusIsInternalAndPrepareRequiresBridgeAuthentication() {
+        assertFalse(call("display_status").getBoolean("ok"))
+        assertFalse(call("prepare", token = null).getBoolean("ok"))
+        assertFalse(call("prepare", token = "invalid").getBoolean("ok"))
+        assertEquals(0, backendCalls)
     }
 
     @Test fun updateReplacesNativeProcessAndReconnectsLiveGameWithoutRestartingService() {
