@@ -1,4 +1,5 @@
 #include "bridge_frame_buffer.h"
+#include "bridge_capture.h"
 
 #include <android/bitmap.h>
 
@@ -267,12 +268,10 @@ bool WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
     return true;
 }
 
-int64_t GetFrameCount() {
-    return g_frame_count.load(std::memory_order_acquire);
-}
-
 BRIDGE_API FrameInfo GetLockedPixels() {
     FrameInfo result = {0};
+    std::lock_guard<std::mutex> lock(g_callbackMutex);
+    if (!ConvertPendingFrameLocked()) return result;
     const FrameBuffer *frame = LockCurrentFrame();
     if (!frame) {
         return result;

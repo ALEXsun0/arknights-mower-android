@@ -46,7 +46,7 @@ object BackgroundDisplay {
     }
     private fun updateKeepAlive() {
         val id = session.displayId()
-        if (id > 0) PowerController.startVirtualDisplayKeepAlive(id)
+        if (independent(id)) PowerController.startVirtualDisplayKeepAlive(id)
         else PowerController.stopVirtualDisplayKeepAlive()
     }
     @Synchronized fun start(): Int = try {
@@ -60,6 +60,25 @@ object BackgroundDisplay {
         PowerController.stopVirtualDisplayKeepAlive()
         session.stop()
     }
+    private fun independent(id: Int) = id > 0 && Build.VERSION.SDK_INT >= 33 && runCatching {
+        com.aliothmoon.maameow.third.wrappers.ServiceManager.getDisplayManager().getDisplayGroupId(id) > 0
+    }.getOrDefault(false)
+
+    @Synchronized fun ensureAwake(): Boolean {
+        val id = session.displayId()
+        if (Build.VERSION.SDK_INT < 34 || !independent(id)) return true
+        val power = com.aliothmoon.maameow.third.wrappers.ServiceManager.getPowerManager()
+        return wakeIndependentDisplay(Build.VERSION.SDK_INT, power.displayInteractive(id)) {
+            power.wakeUp(id) && pollUntil(750) { power.displayInteractive(id) == true }
+        }
+    }
+
+    fun hasOwnFocus() = isDisplayValid() && if (session.mode == VDM && Build.VERSION.SDK_INT >= 34)
+        VdmDisplayController.hasOwnFocus() else VirtualDisplayManager.hasOwnFocus()
+
+    fun sharesClipboard() = session.mode == LEGACY ||
+        (Build.VERSION.SDK_INT >= 34 && VdmDisplayController.sharesClipboard())
+
     fun getDisplayId() = session.displayId()
     fun getFlagTier() = session.flagTier()
     fun isDisplayValid() = session.isValid()
@@ -111,3 +130,7 @@ internal class BackgroundDisplaySession(
     fun isValid() = backend().isValid()
     fun state() = backend().state()
 }
+
+/** 仅在确认独立显示休眠且无法定向唤醒时，交给重连流程重建。 */
+internal fun wakeIndependentDisplay(sdk: Int, interactive: Boolean?, wake: () -> Boolean): Boolean =
+    interactive != false || (sdk >= 36 && wake())

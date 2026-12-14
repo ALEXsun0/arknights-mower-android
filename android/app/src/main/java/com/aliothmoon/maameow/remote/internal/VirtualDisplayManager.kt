@@ -52,6 +52,8 @@ object VirtualDisplayManager {
     private val config = AtomicReference(DisplayConfig())
     private val displayId = AtomicInteger(DISPLAY_NONE)
     private val flagTier = AtomicInteger(FLAG_TIER_NONE)
+    private var captureSurface: Surface? = null
+    fun hasOwnFocus() = ((virtualDisplay.get()?.display?.flags ?: 0) and (1 shl 11)) != 0
     private val virtualDisplay = AtomicReference<VirtualDisplay?>()
 
     @Synchronized fun start(): Int {
@@ -99,11 +101,13 @@ object VirtualDisplayManager {
         try {
             val cfg = config.get()
             val surface = NativeBridgeLib.setupNativeCapturer(cfg.width, cfg.height)
+                ?: error("创建采集画面失败")
+            captureSurface = surface
             createVirtualDisplay(surface, cfg)
 
             Ln.i("VirtualDisplayManager started, displayId=${displayId.get()}")
             return displayId.get()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Ln.e("VirtualDisplayManager start failed", e)
             try { releaseResources() } finally { state.set(STATE_IDLE) }
             return DISPLAY_NONE
@@ -114,7 +118,11 @@ object VirtualDisplayManager {
         try {
             runCatching { virtualDisplay.getAndSet(null)?.release() }
                 .onFailure { Ln.e("Virtual display release failed", it) }
-            NativeBridgeLib.releaseNativeCapturer()
+            try { captureSurface?.release() }
+            finally {
+                captureSurface = null
+                NativeBridgeLib.releaseNativeCapturer()
+            }
         } finally { displayId.set(DISPLAY_NONE); flagTier.set(FLAG_TIER_NONE) }
     }
 

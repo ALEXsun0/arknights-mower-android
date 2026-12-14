@@ -217,7 +217,10 @@ object WakeUnlockController {
 
         val actions = UnlockGestureReplay.timeline(gesture, screen.width, screen.height)
         Ln.i("$TAG: replaying ${gesture.steps.size} steps / ${actions.size} actions")
-        UnlockGestureReplay.execute(actions)
+        val stats = UnlockGestureReplay.execute(actions) {
+            ServiceManager.getPowerManager().userActivity(0)
+        }
+        if (!stats.allAccepted) Ln.w("$TAG: gesture input incomplete: $stats")
 
         return if (pollUntil(KEYGUARD_GONE_TIMEOUT_MS) { wm.isKeyguardLocked == false }) {
             Ln.i("$TAG: unlocked (gesture accepted)")

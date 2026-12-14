@@ -20,7 +20,7 @@ object MowerScreenSaver {
     @Volatile private var view: FrameLayout? = null
     private val power = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "screen-power").apply { isDaemon = true } }
     private var manager: WindowManager? = null
-    private var screenReceiver: BroadcastReceiver? = null
+    @Volatile private var screenReceiver: BroadcastReceiver? = null
     private var receiverContext: Context? = null
     @Volatile private var dismissed = false
     private val generation = java.util.concurrent.atomic.AtomicInteger()
@@ -92,16 +92,40 @@ object MowerScreenSaver {
         result.optBoolean("ok") && result.optBoolean("result")
     }.getOrDefault(false)
 
-    fun hide(automatic: Boolean = false) {
+    fun hide(automatic: Boolean = false) { remove(automatic, null) }
+
+    /** 监测线程等待面板恢复与窗口分离，主线程只负责移除悬浮窗。 */
+    internal fun hideBeforeSleep(): Boolean {
+        if (manuallyOff) return false
+        val done = java.util.concurrent.CountDownLatch(1)
+        if (!remove(true, done)) return false
+        if (done.count > 0 && Looper.myLooper() == Looper.getMainLooper()) return false
+        return done.await(5, java.util.concurrent.TimeUnit.SECONDS) && !manuallyOff && !screenPower.restorePending && view == null
+    }
+
+    private fun remove(automatic: Boolean, done: java.util.concurrent.CountDownLatch?): Boolean {
         val ticket = generation.incrementAndGet()
-        val old = view
-        screenPower.restore(automatic) {
-            main.post {
-                if (ticket == generation.get()) {
+        return screenPower.restore(automatic) {
+            if (view == null && screenReceiver == null && Looper.myLooper() == Looper.getMainLooper()) {
+                done?.countDown()
+            } else {
+                val cleanup = Runnable {
+                    if (ticket != generation.get()) return@Runnable
                     screenReceiver?.let { receiver -> runCatching { receiverContext?.unregisterReceiver(receiver) } }
-                    screenReceiver = null; receiverContext = null
+                    screenReceiver = null
+                    receiverContext = null
+                    val old = view
+                    if (old != null) {
+                        runCatching { manager?.removeViewImmediate(old) }
+                            .onFailure { android.util.Log.w("Mower", "屏保移除失败", it) }
+                        if (!old.isAttachedToWindow) {
+                            view = null
+                            manager = null
+                        }
+                    }
+                    done?.countDown()
                 }
-                if (old != null && view === old) { runCatching { manager?.removeView(old) }; view = null; manager = null }
+                if (Looper.myLooper() == Looper.getMainLooper()) cleanup.run() else main.post(cleanup)
             }
         }
     }

@@ -157,12 +157,20 @@ class MowerSettingsActivity : Activity() {
         ))
         group("后台保活", listOf(
             Triple("keep_game_alive", "任务期间自动恢复游戏", "游戏退出后按需拉起，10 分钟最多 3 次；空闲主动退出、停止任务和手动操作期间不拉起。不能解除系统息屏限帧。"),
+            Triple("wake_guard", "定时唤醒保护（实验性）", "使用系统任务调度在独立进程中备份下一次唤醒。系统强行停止应用后仍需手动启动。"),
+            Triple("xiaomi_keep_bright", "小米主屏防变暗（实验性）", "仅用于主屏变暗后游戏点击失效的情况。任务运行时维持主屏亮度，会增加耗电。"),
             Triple("keep_cpu_awake", "服务运行期间保持 CPU 唤醒", "帮助熄屏后继续调度；关闭可降低耗电，但系统休眠可能使任务延迟。"),
             Triple("restart_on_boot", "手机重启后恢复服务", "仍需后台权限可用；只恢复服务，任务由 Mower 自身配置决定。"),
             Triple("root_backend", "直接使用 Root 启动后台", "适用于已 Root 手机；下次启动服务生效，会请求 su 授权。默认使用 Shizuku / Sui。")
         ))
         val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun button(title: String, run: () -> Unit) { actions.addView(action(title, run = run), LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(10) }) }
+        button("后台运行与自启动设置") {
+            AlertDialog.Builder(this).setTitle("允许后台运行")
+                .setMessage("请为 Mower Android 允许自启动和后台运行，并检查明日方舟的电池用量限制。找不到自启动页面时，将打开本应用详情。")
+                .setPositiveButton("打开设置") { _, _ -> VendorSettings.open(this) }
+                .setNegativeButton("取消", null).show()
+        }
         button("恢复屏幕显示") { execute { MowerScreenSaver.hide(); "已请求恢复屏幕显示" } }
         button("重新连接后台服务") { engineAction("reconnect") }
         button("关闭静音并恢复声音") { engineAction("restore_audio") }
@@ -183,6 +191,7 @@ class MowerSettingsActivity : Activity() {
         switches.forEach { (key, view) ->
             view.isChecked = settings.enabled(key)
             view.isEnabled = !busy && when (key) {
+                "xiaomi_keep_bright" -> VendorSettings.xiaomi
                 "use_vdm" -> android.os.Build.VERSION.SDK_INT >= 34
                 "dismiss_keyguard" -> settings.enabled("wake_on_launch")
                 "preview_sound" -> settings.enabled("mute_game")

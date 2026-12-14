@@ -28,7 +28,13 @@ class MowerBridge(private val context: Context, private val token: String,
     private val settings = AndroidSystemSettings(context)
     private val audioRecovery = GameAudioRecovery(context)
     private var prepared = false
+    private var lastAliveMs = 0L
     private var expectedGameRunning = false
+        set(value) {
+            if (!value) lastAliveMs = 0
+            else if (!field) lastAliveMs = System.currentTimeMillis()
+            field = value
+        }
     private val gameRecovery = GameRecoveryPolicy()
     private var nextGameProbe = 0L
     private var recoveredBinder: android.os.IBinder? = null
@@ -246,8 +252,24 @@ class MowerBridge(private val context: Context, private val token: String,
         AndroidSystemSettings.displayWarning = if (game.has("display_warning")) game.getString("display_warning") else if (game.optInt("display_flag_tier", -1) > 0) {
             "系统未授予独立后台显示权限：锁屏或熄屏会暂停后台游戏，操作游戏可能切换手机焦点。请保持亮屏运行。"
         } else ""
+        if (expectedGameRunning && game.optBoolean("alive")) lastAliveMs = System.currentTimeMillis()
         return game.put("expected_running", expectedGameRunning)
     }
+
+    @Synchronized internal fun recordGameExit(): String {
+        if (!expectedGameRunning || lastAliveMs == 0L) return ""
+        val since = lastAliveMs
+        lastAliveMs = 0
+        val reason = runCatching {
+            system(remote(), "game_exit", JSONObject().put("package", packageName).put("since", since)) as String
+        }.getOrDefault("")
+        if (reason.isNotEmpty()) {
+            android.util.Log.w("Mower", reason)
+            runCatching { java.io.File(context.filesDir, "python.log").appendText("\n${java.time.Instant.now()} $reason\n") }
+        }
+        return reason
+    }
+    @Synchronized internal fun refreshMainDisplay() { system(remote(), "keep_bright") }
     @Synchronized fun sleepPhone(): Int = system(remote(), "sleep") as Int
 
     /** Only the task's next capture may recover an intentional solver exit.
@@ -262,6 +284,7 @@ class MowerBridge(private val context: Context, private val token: String,
         val alive = s.isAppAlive(packageName) == 1
         if (alive && s.isAppOnVirtualDisplay(packageName)) { nextGameProbe = now + 5000; return false }
         if (alive && !settings.enabled("recover_game")) return false
+        if (!alive) recordGameExit()
         // Do not interrupt a live MAA controller and accidentally report its task as completed.
         val maa = JSONObject(s.maaRpc("{\"method\":\"maa_status\"}")).getJSONObject("result")
         check(!maa.optBoolean("running")) { "MAA 执行期间游戏退出，请停止任务后重新启动" }
@@ -271,6 +294,7 @@ class MowerBridge(private val context: Context, private val token: String,
         check(gameRecovery.acquire(now)) { "游戏短时间内反复退出，已限制自动恢复，请查看诊断日志" }
         if (settings.enabled("wake_on_launch")) wake(s, settings.enabled("dismiss_keyguard"))
         check(s.mowerGame(packageName, true)) { "后台游戏自动恢复失败" }
+        lastAliveMs = System.currentTimeMillis()
         expectedGameRunning = true
         nextGameProbe = android.os.SystemClock.elapsedRealtime() + 5000
         applyAudio(s)

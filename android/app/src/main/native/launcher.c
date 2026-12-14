@@ -71,6 +71,7 @@ static void flogf(const char *fmt, ...) {
     int n = vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
     va_end(ap);
     if (n > 0) {
+        if ((size_t)n >= sizeof(buf) - 1) n = sizeof(buf) - 2;
         buf[n] = '\n';
         write(g_log_fd, buf, (size_t) (n + 1));
     }
@@ -140,6 +141,41 @@ static char *format_arg(const char *prefix, const char *value) {
     return out;
 }
 
+static void enter_shell(bool repair) {
+    /* 已是 shell 身份（Shizuku adb 模式）：非 root 下 setgroups 会 EPERM，跳过降权 */
+    if (getuid() == kShellUid) {
+        LOGFI("already shell uid, skip demotion");
+    } else {
+        /* Repair files written by older root-backed services before demoting. */
+        if (repair && access("/data/local/tmp/mower-android-core", F_OK) == 0 &&
+            system("timeout -s KILL 5 find /data/local/tmp/mower-android-core ! -user 2000 -exec chown -h 2000:2000 {} + 2>/dev/null") != 0) {
+            LOGFW("core ownership repair skipped or incomplete");
+        }
+        static const size_t kGidCount =
+                sizeof(kRequiredShellGids) / sizeof(kRequiredShellGids[0]);
+
+        int sg_ret = setgroups((int) kGidCount, kRequiredShellGids);
+        if (sg_ret != 0) {
+            LOGFW("setgroups(%zu gids) failed: %s — continuing", kGidCount, strerror(errno));
+        } else {
+            LOGFI("setgroups(%zu gids): ok", kGidCount);
+        }
+
+        if (setresgid(kShellUid, kShellUid, kShellUid) != 0) {
+            LOGFE("setresgid(%u) failed: %s", (unsigned) kShellUid, strerror(errno));
+            _exit(1);
+        }
+        LOGFI("setresgid(%u): ok", (unsigned) kShellUid);
+
+        if (setresuid(kShellUid, kShellUid, kShellUid) != 0) {
+            LOGFE("setresuid(%u) failed: %s", (unsigned) kShellUid, strerror(errno));
+            _exit(1);
+        }
+        LOGFI("setresuid(%u): ok — exec app_process", (unsigned) kShellUid);
+    }
+
+}
+
 static void exec_app_process(const LauncherArgs *args) {
     char uid_text[32];
     char *nice_name_arg = NULL, *token_arg = NULL, *package_arg = NULL;
@@ -168,6 +204,8 @@ static void exec_app_process(const LauncherArgs *args) {
         exit(1);
     }
 
+    unsetenv("LD_LIBRARY_PATH");
+    unsetenv("LD_PRELOAD");
     if (setenv("CLASSPATH", args->apk_path, 1) != 0) {
         LOGFE("setenv(CLASSPATH) failed: %s", strerror(errno));
         exit(1);
@@ -236,44 +274,15 @@ int main(int argc, char **argv) {
     }
 
     if (child == 0) {
-        /* 已是 shell 身份（Shizuku adb 模式）：非 root 下 setgroups 会 EPERM，跳过降权 */
-        if (getuid() == kShellUid) {
-            LOGFI("already shell uid, skip demotion");
-        } else {
-            /* Repair files written by older root-backed services before demoting. */
-            if (access("/data/local/tmp/mower-android-core", F_OK) == 0 &&
-                system("timeout -s KILL 5 find /data/local/tmp/mower-android-core ! -user 2000 -exec chown -h 2000:2000 {} + 2>/dev/null") != 0) {
-                LOGFW("core ownership repair skipped or incomplete");
-            }
-            static const size_t kGidCount =
-                    sizeof(kRequiredShellGids) / sizeof(kRequiredShellGids[0]);
-
-            int sg_ret = setgroups((int) kGidCount, kRequiredShellGids);
-            if (sg_ret != 0) {
-                LOGFW("setgroups(%zu gids) failed: %s — continuing", kGidCount, strerror(errno));
-            } else {
-                LOGFI("setgroups(%zu gids): ok", kGidCount);
-            }
-
-            if (setresgid(kShellUid, kShellUid, kShellUid) != 0) {
-                LOGFE("setresgid(%u) failed: %s", (unsigned) kShellUid, strerror(errno));
-                _exit(1);
-            }
-            LOGFI("setresgid(%u): ok", (unsigned) kShellUid);
-
-            if (setresuid(kShellUid, kShellUid, kShellUid) != 0) {
-                LOGFE("setresuid(%u) failed: %s", (unsigned) kShellUid, strerror(errno));
-                _exit(1);
-            }
-            LOGFI("setresuid(%u): ok — exec app_process", (unsigned) kShellUid);
-        }
-
+        enter_shell(true);
         exec_app_process(&args);
         _exit(1);
     }
 
     int status = 0;
-    waitpid(child, &status, 0);
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) return 1;
+    }
 
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
         LOGFI("child exited cleanly");
@@ -281,5 +290,14 @@ int main(int argc, char **argv) {
     }
 
     LOGFE("child exited with status=%d", status);
+    // Only the launcher watches the original service. Recovery never respawns.
+    enter_shell(false);
+    if (setenv("CLASSPATH", args.apk_path, 1) != 0) return 1;
+    unsetenv("LD_LIBRARY_PATH");
+    unsetenv("LD_PRELOAD");
+    char owner[32];
+    snprintf(owner, sizeof(owner), "%d", child);
+    execl(kAppProcessPath, kAppProcessPath, "/system/bin", "--nice-name=mower:recovery",
+          "com.aliothmoon.maameow.mower.RecoveryRunner", owner, (char *) NULL);
     return 1;
 }

@@ -24,6 +24,7 @@ class MowerRuntimeMonitorTest {
     private var state = "stopped"
     private var sleeps = 0
     private var manualScreenOff = false
+    private var detached = true
 
     @Before fun prepare() {
         context.getSharedPreferences("android-system", 0).edit().clear()
@@ -33,6 +34,7 @@ class MowerRuntimeMonitorTest {
         monitor = MowerRuntimeMonitor(context,
             readStatus = { JSONObject().put("status", state) },
             sleepPhone = { sleeps++; 0 },
+            hideBeforeSleep = { detached },
             manualScreenOff = { manualScreenOff })
         MowerService.engine = bridge
         MowerService.monitor = monitor
@@ -74,6 +76,17 @@ class MowerRuntimeMonitorTest {
         tick("sleeping")
         tick("sleeping")
         assertEquals(1, sleeps)
+    }
+
+    @Test fun pendingOverlayPreventsLockingThePhone() {
+        power.setIsInteractive(false)
+        dispatch("task_screen_begin")
+        power.setIsInteractive(true)
+        tick("working")
+        detached = false
+        tick("sleeping")
+        assertEquals(0, sleeps)
+        assertTrue(AndroidSystemSettings.lastAction.contains("跳过锁屏"))
     }
 
     @Test fun manualFakeScreenBlocksIdleLockUntilTheUserRestoresIt() {

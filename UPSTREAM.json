@@ -43,6 +43,26 @@
       ],
       "license": "AGPL-3.0",
       "adaptations": "Opt-in Android 14+ backend through existing Binder mode 3; Legacy mode 2 remains the default. Preserve Binder transaction IDs, fixed 1080p, Mower scheduling, native display health queries and display keepalive. Bound companion commands and retain cleanup after capture release errors."
+    },
+    "android_host_0_30_1": {
+      "version": "v0.30.1",
+      "source_commit": "a1491e1571498748b9858b9e9f514c96898d2a8a",
+      "license": "AGPL-3.0",
+      "adaptations": {
+        "5bff89b72a6625f544ff65b61f864822c221ac00": "Per-display touch sessions, Android input verification and replay cleanup",
+        "22ad37202d2d716c38c226a90ab46e59f32b9d81": "Release Binder and capture surfaces",
+        "b9bee02a2eebc9913baa4e0f01437bfb0e3a9703": "Independent display-group keepalive and targeted wake through Mower reconnect",
+        "616fbcf6d78e95dde467a2e54f84d63a6c7e145d": "Clean up late VDM associations on command failure",
+        "7154ec8c70018d33abd8d45db4af0d92e6838768": "One-shot recovery using Mower screen records, audio journal and process lease",
+        "15c489004d6c628e172b7e36eaa680b7935fbbf9": "Wait for overlay removal before task-end lock",
+        "15924b1a4c81f7ffafa950cc88c185e2a233ac30": "EGL preview renderer",
+        "a9e5e1423fd6871ce41b87a6fab22acd6534e443": "On-demand BGR conversion with existing pixel ABI, arrival counter and PiP pacing",
+        "5106474d0fd2fc61680d843e92da92485e2c0176": "Game process exit diagnostics",
+        "a8fd6388fdb8e28fd87207f3aa88238be488b3ef": "Manual text input, focus and clipboard policy",
+        "f33ebced5c884012fbe00936aa7794cca35dbdc0": "Vendor startup settings shortcuts",
+        "f6388f70b8e025306875f0e65e6d56480a53c575": "Opt-in Xiaomi screen activity during work",
+        "0f6dd4ef2389b04c6c97760222d7ede096446da8": "Opt-in backup wake using JobScheduler and the existing Mower deadline"
+      }
     }
   },
   "maa": {

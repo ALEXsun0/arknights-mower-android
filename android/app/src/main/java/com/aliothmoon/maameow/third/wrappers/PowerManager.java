@@ -18,6 +18,7 @@ public final class PowerManager {
     private final IInterface manager;
     private Method isScreenOnMethod;
     private Method userActivityMethod;
+    private Method wakeUpWithDisplayIdMethod;
     private Method wakeUpMethod;
     private int wakeUpMethodVersion = -1;
     private Method goToSleepMethod;
@@ -66,6 +67,31 @@ public final class PowerManager {
             }
         }
         return isScreenOnMethod;
+    }
+
+    public boolean wakeUp(int displayId) {
+        try {
+            if (wakeUpWithDisplayIdMethod == null) {
+                wakeUpWithDisplayIdMethod = manager.getClass().getMethod("wakeUpWithDisplayId",
+                        long.class, int.class, String.class, String.class, int.class);
+            }
+            wakeUpWithDisplayIdMethod.invoke(manager, SystemClock.uptimeMillis(), WAKE_REASON_APPLICATION,
+                    "maameow:wake", FakeContext.PACKAGE_NAME, displayId);
+            return true;
+        } catch (InvocationTargetException e) {
+            return handlePowerInvokeError("wakeUpWithDisplayId", e);
+        } catch (ReflectiveOperationException e) {
+            Ln.e("Could not invoke wakeUpWithDisplayId", e);
+            return false;
+        }
+    }
+
+    public Boolean displayInteractive(int displayId) {
+        try {
+            return (Boolean) getIsScreenOnMethod().invoke(manager, displayId);
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
     }
 
     public boolean isScreenOn(int displayId) {

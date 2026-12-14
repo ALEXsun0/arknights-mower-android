@@ -1,6 +1,7 @@
 package com.aliothmoon.maameow.mower
 
 import android.graphics.Bitmap
+import com.aliothmoon.maameow.constant.TextInjectResult
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.view.Surface
@@ -16,14 +17,21 @@ import com.aliothmoon.maameow.root.ProcessExit
 class BackgroundGameService : RemoteService.Stub() {
     companion object { @JvmStatic var current: BackgroundGameService? = null; private set }
     private val maa = AndroidMaaCore()
-    private val audio = GameAudioSession({ audioModes(it).packageMode }, { pkg, mode -> setAudioMode(pkg, mode) })
+    private val recovery = RecoveryJournal(java.io.File("/data/local/tmp/mower-recovery"))
+    private val audio = GameAudioSession({ audioModes(it).packageMode },
+        { pkg, mode -> setAudioMode(pkg, mode) }, recovery::saveAudio)
     init {
         if (Process.myUid() == 0) {
             // Use the shell identity expected by Android's display attribution checks.
             android.system.Os.setgid(2000)
             android.system.Os.setuid(2000)
         }
-        Workarounds.apply(); com.aliothmoon.maameow.remote.internal.PowerController.destroy(); current = this
+        Workarounds.apply()
+        check(recovery.claim(Process.myPid(), RecoveryRunner.previousOwner)) { "已有后台进程正在运行或恢复" }
+        com.aliothmoon.maameow.remote.internal.PowerController.destroy()
+        runCatching { audio.recover(recovery.audio().filterKeys(::allowed)) }
+            .onFailure { android.util.Log.w("Mower", "恢复游戏声音失败", it) }
+        current = this
     }
     override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
         val identity = android.os.Binder.clearCallingIdentity()
@@ -43,13 +51,38 @@ class BackgroundGameService : RemoteService.Stub() {
         val result: Any = when (p.getString("action")) {
             "wake" -> { check(com.aliothmoon.maameow.remote.internal.WakeUnlockController.wakeScreen()) { "无法唤醒屏幕" }; true }
             "sleep" -> com.aliothmoon.maameow.remote.internal.WakeUnlockController.lockAndSleep()
+            "keep_bright" -> {
+                val pm = com.aliothmoon.maameow.third.wrappers.ServiceManager.getPowerManager()
+                if (VendorSettings.xiaomi && pm.isScreenOn(0)) pm.userActivity(0)
+                true
+            }
             "screen_power" -> {
                 val power = com.aliothmoon.maameow.remote.internal.PowerController
                 power.setFakeScreenPower(p.getBoolean("on"))
             }
             "display_status" -> org.json.JSONObject()
                 .put("display_id", BackgroundDisplay.getDisplayId())
-                .put("display_valid", BackgroundDisplay.isDisplayValid())
+                .put("display_valid", BackgroundDisplay.isDisplayValid() && BackgroundDisplay.ensureAwake())
+            "manual_text", "manual_paste" -> {
+                val target = display()
+                check(BackgroundDisplay.hasOwnFocus() && !maa.running()) { "需要独立焦点虚拟屏并停止 MAA" }
+                if (p.getString("action") == "manual_paste") {
+                    check(p.getInt("display") == target && BackgroundDisplay.sharesClipboard())
+                    InputControlUtils.sendKey(android.view.KeyEvent.KEYCODE_PASTE, 0, target)
+                } else {
+                    val text = p.getString("text")
+                    require(text.length in 1..256)
+                    val code = InputControlUtils.injectAsciiText(text, target)
+                    val isolated = code == TextInjectResult.UNMAPPABLE && !BackgroundDisplay.sharesClipboard()
+                    org.json.JSONObject().put("display", target)
+                        .put("code", if (isolated) TextInjectResult.PASTE_UNSUPPORTED else code)
+                }
+            }
+            "game_exit" -> {
+                val pkg = p.getString("package")
+                require(allowed(pkg))
+                GameExitDiagnostics.query(pkg, p.getLong("since"))
+            }
             "game_status" -> {
                 val pkg = p.getString("package"); require(allowed(pkg))
                 val alive = isAppAlive(pkg) == 1
@@ -160,7 +193,18 @@ class BackgroundGameService : RemoteService.Stub() {
         }
     }
     override fun setMonitorSurface(surface: Surface?) {
-        NativeBridgeLib.setPreviewSurface(surface)
+        try {
+            if (surface != null && !BackgroundDisplay.ensureAwake()) {
+                android.util.Log.w("Mower", "虚拟屏已休眠，请退出预览后重新连接后台服务")
+            }
+            NativeBridgeLib.setPreviewSurface(surface)
+        } finally {
+            // Binder deserializes a separate proxy. Native holds its own window reference.
+            surface?.release()
+        }
+    }
+    override fun setPreviewPip(pip: Boolean) {
+        NativeBridgeLib.setPreviewPip(pip)
     }
     override fun touchDown(x: Int, y: Int, contact: Int) {
         val target = display()
@@ -217,7 +261,7 @@ class BackgroundGameService : RemoteService.Stub() {
         }
         val id = display()
         check(BackgroundDisplay.isDisplayValid()) { "后台显示器已失效，请重新启动服务" }
-        check(BackgroundDisplay.getDisplayState() == android.view.Display.STATE_ON) {
+        check(BackgroundDisplay.ensureAwake() && BackgroundDisplay.getDisplayState() == android.view.Display.STATE_ON) {
             "后台显示器处于休眠状态，请先唤醒手机后再打开游戏"
         }
         val activities = gameActivities(packageName)

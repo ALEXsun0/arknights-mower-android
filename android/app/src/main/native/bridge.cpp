@@ -41,7 +41,12 @@ static jlong nativeGetFrameCount(JNIEnv *env, jclass clazz) {
     return static_cast<jlong>(GetFrameCount());
 }
 
+static void nativeSetPip(JNIEnv *, jclass, jboolean pip) {
+    SetPreviewMinIntervalMs(pip ? 50 : 16);
+}
+
 static JNINativeMethod gMethods[] = {
+        {"setPreviewPip", "(Z)V", reinterpret_cast<void *>(nativeSetPip)},
         {"ping",                  "()Ljava/lang/String;",        reinterpret_cast<void *>(ping)},
         {"setupNativeCapturer",   "(II)Landroid/view/Surface;",  reinterpret_cast<void *>(nativeSetupNativeCapturer)},
         {"releaseNativeCapturer", "()V",                         reinterpret_cast<void *>(nativeReleaseNativeCapturer)},

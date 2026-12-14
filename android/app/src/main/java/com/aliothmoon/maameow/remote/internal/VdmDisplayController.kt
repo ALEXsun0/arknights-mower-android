@@ -59,7 +59,7 @@ object VdmDisplayController {
         Tier(alwaysUnlocked = false, trusted = false),
     )
 
-    private class Session(val device: VirtualDevice, val display: VirtualDisplay)
+    private class Session(val device: VirtualDevice, val display: VirtualDisplay, val surface: Surface)
 
     private val config = AtomicReference(DisplayConfig())
     // 读路径不进锁：start 可能卡在等关联上
@@ -140,14 +140,22 @@ object VdmDisplayController {
         }
     }
 
+    fun hasOwnFocus() = ((session?.display?.display?.flags ?: 0) and (1 shl 11)) != 0
+    fun sharesClipboard(): Boolean {
+        val device = session?.device ?: return false
+        return runCatching { device.sharesDefaultClipboard(device.deviceId) }.getOrDefault(false)
+    }
+
     private fun open(associationId: Int) {
         val cfg = config.get()
         val physicalRotation = VirtualDisplayManager.physicalRotation()
         val surface = NativeBridgeLib.setupNativeCapturer(cfg.width, cfg.height)
+            ?: run { NativeBridgeLib.releaseNativeCapturer(); error("创建采集画面失败") }
         val (tier, opened) = try {
             VirtualDisplayManager.createWithFallback(tiers) { openTier(associationId, surface, cfg, it) }
         } catch (failure: Throwable) {
-            NativeBridgeLib.releaseNativeCapturer()
+            runCatching { surface.release() }.onFailure(failure::addSuppressed)
+            runCatching { NativeBridgeLib.releaseNativeCapturer() }.onFailure(failure::addSuppressed)
             throw failure
         }
         val display = opened.display.display
@@ -163,7 +171,7 @@ object VdmDisplayController {
 
     @SuppressLint("WrongConstant")
     private fun openTier(associationId: Int, surface: Surface, cfg: DisplayConfig, tier: Tier): Session {
-        val device = ServiceManager.getVirtualDeviceManager().createVirtualDevice(associationId, tier.alwaysUnlocked)
+        val device = ServiceManager.getVirtualDeviceManager().createVirtualDevice(associationId, tier.alwaysUnlocked, tier.trusted)
         try {
             val display = device.createVirtualDisplay(
                 VirtualDisplayConfig.Builder(DefaultDisplayConfig.VD_NAME, cfg.width, cfg.height, cfg.dpi)
@@ -177,7 +185,7 @@ object VdmDisplayController {
                 runCatching { releaseDisplay(display) }.onFailure(failure::addSuppressed)
                 throw failure
             }
-            return Session(device, display)
+            return Session(device, display, surface)
         } catch (failure: Throwable) {
             runCatching { device.close() }.onFailure(failure::addSuppressed)
             throw failure
@@ -192,7 +200,8 @@ object VdmDisplayController {
             .onFailure { Ln.w("$TAG: release displayId=$id failed: ${it.message}") }
         runCatching { active.device.close() }
             .onFailure { Ln.w("$TAG: close virtual device failed: ${it.message}") }
-        NativeBridgeLib.releaseNativeCapturer()
+        try { active.surface.release() }
+        finally { NativeBridgeLib.releaseNativeCapturer() }
     }
 
     private fun releaseDisplay(display: VirtualDisplay) {
@@ -216,9 +225,9 @@ object VdmDisplayController {
             removeAssociation()
         }
 
-        val exitCode = shellExec(buildAssociateCommand(address, Build.VERSION.SDK_INT))
-        check(exitCode == 0) { "companiondevice associate failed ($exitCode)" }
         try {
+            val exitCode = shellExec(buildAssociateCommand(address, Build.VERSION.SDK_INT))
+            check(exitCode == 0) { "companiondevice associate failed ($exitCode)" }
             val created = awaitAssociation() ?: error("Companion association was not created")
             Ln.i("$TAG: association created id=${created.id} addr=$address")
             return created

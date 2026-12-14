@@ -29,6 +29,7 @@ public class NativeBridgeLib {
     public static native void releaseNativeCapturer();
 
     public static native void shutdownPreview();
+    public static native void setPreviewPip(boolean pip);
 
     public static native void setPreviewSurface(Object surface);
 

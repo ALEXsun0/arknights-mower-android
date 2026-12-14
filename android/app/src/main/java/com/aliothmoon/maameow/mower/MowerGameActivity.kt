@@ -77,9 +77,18 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
         }
         bar.addView(manualButton, LinearLayout.LayoutParams(-2, dp(44)).apply { marginStart = dp(8) })
         bar.addView(action("游戏返回") { if (manual) scope.launch(Dispatchers.IO) { runCatching { RemoteServiceManager.getInstanceOrNull()?.mowerKey(4) } } }, LinearLayout.LayoutParams(-2, dp(44)).apply { marginStart = dp(8) })
+        bar.addView(action("输入") {
+            if (!ready || !manual) Toast.makeText(this, "请先进入手动操作", Toast.LENGTH_SHORT).show()
+            else if (manualButton.isEnabled) promptText()
+        }, LinearLayout.LayoutParams(-2, dp(44)))
         bar.addView(action("小窗") { enterPip() }, LinearLayout.LayoutParams(-2, dp(44)).apply { marginStart = dp(8) })
         status = label("正在连接后台画面…", 12f, MowerStyle.muted).apply { setPadding(dp(12), 0, 0, 0) }
-        bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f)); layout.addView(bar)
+        bar.addView(status, LinearLayout.LayoutParams(-2, -2))
+        val controls = HorizontalScrollView(this).apply {
+            isFillViewport = true
+            addView(bar, ViewGroup.LayoutParams(-2, -2))
+        }
+        layout.addView(controls, LinearLayout.LayoutParams(-1, -2))
         preview = SurfaceView(this).apply { holder.addCallback(this@MowerGameActivity) }
         touches = TouchLayer()
         val frame = FrameLayout(this)
@@ -127,6 +136,36 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
             } catch (e: Exception) { status.text = e.message }
         }
     }
+    private fun promptText() {
+        val field = EditText(this).apply {
+            isSingleLine = true
+            filters = arrayOf(android.text.InputFilter.LengthFilter(256))
+            hint = "先在游戏内选中输入框"
+        }
+        android.app.AlertDialog.Builder(this).setTitle("向游戏输入文字")
+            .setMessage("中文等无法直接输入的文字会短暂使用系统剪贴板。")
+            .setView(field).setNegativeButton("取消", null)
+            .setPositiveButton("发送") { _, _ ->
+                val text = field.text.toString()
+                if (text.isEmpty() || !manual || !ready) return@setPositiveButton
+                manualButton.isEnabled = false
+                scope.launch {
+                    try {
+                        val remote = checkNotNull(RemoteServiceManager.getInstanceOrNull())
+                        ManualText.send(this@MowerGameActivity, text, remote) {
+                            ready && manual && MowerService.manual && !isInPictureInPictureMode && !isFinishing
+                        }
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (failure: Exception) {
+                        Toast.makeText(this@MowerGameActivity, failure.message ?: "发送失败", Toast.LENGTH_LONG).show()
+                    } finally {
+                        manualButton.isEnabled = true
+                    }
+                }
+            }.show()
+    }
+
     private fun updateStatus() {
         val fps = MowerService.monitor?.gameFps ?: -1f
         status.text = (if (manual) "调度已暂停；返回后手动启动" else "仅查看 · 调度继续运行") + if (fps >= 0) " · ${fps.toInt()} FPS" else ""
@@ -139,17 +178,23 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
     private fun enterPip() { if (ready && supportedPip()) runCatching { enterPictureInPictureMode(params()) }.onFailure { status.text = "系统未允许画中画，请检查应用权限" } }
     override fun onUserLeaveHint() { super.onUserLeaveHint(); if (Build.VERSION.SDK_INT < 31 && AndroidSystemSettings(this).enabled("auto_pip")) enterPip() }
     override fun onPictureInPictureModeChanged(inPip: Boolean, config: Configuration) {
-        super.onPictureInPictureModeChanged(inPip, config); bar.visibility = if (inPip) View.GONE else View.VISIBLE
+        super.onPictureInPictureModeChanged(inPip, config); (bar.parent as View).visibility = if (inPip) View.GONE else View.VISIBLE
         if (inPip) MowerService.previewing = true
+        runCatching { RemoteServiceManager.getInstanceOrNull()?.setPreviewPip(inPip) }
         window.decorView.requestApplyInsets()
     }
     private fun attachSurface() {
         if (!ready || !preview.holder.surface.isValid) return
-        RemoteServiceManager.getInstanceOrNull()?.let { it.setMonitorSurface(preview.holder.surface); it.setTouchMonitor(callback) }
+        RemoteServiceManager.getInstanceOrNull()?.let { it.setPreviewPip(isInPictureInPictureMode); it.setMonitorSurface(preview.holder.surface); it.setTouchMonitor(callback) }
     }
     override fun surfaceCreated(holder: SurfaceHolder) = attachSurface()
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = attachSurface()
-    override fun surfaceDestroyed(holder: SurfaceHolder) { runCatching { RemoteServiceManager.getInstanceOrNull()?.let { it.touchCancel(); it.setMonitorSurface(null); it.setTouchMonitor(null) } } }
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        val remote = RemoteServiceManager.getInstanceOrNull() ?: return
+        runCatching { remote.setMonitorSurface(null) }
+        runCatching { remote.setTouchMonitor(null) }
+        if (manual) runCatching { remote.touchCancel() }
+    }
     override fun onStart() { super.onStart(); refreshLoop.start() }
     override fun onResume() { super.onResume(); if (ready) { MowerService.previewing = true; attachSurface(); updatePip() } }
     override fun onStop() { refreshLoop.stop(); if (!isInPictureInPictureMode) MowerService.previewing = false; super.onStop() }
