@@ -8,7 +8,7 @@
 
 using ImagePtr = std::shared_ptr<AImage>;
 extern std::mutex g_callbackMutex;
-bool ConvertPendingFrameLocked();
+bool PrepareFrameForReadLocked();
 
 jobject SetupNativeCapturer(JNIEnv *env, int width, int height);
 

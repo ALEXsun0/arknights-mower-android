@@ -8,9 +8,14 @@
 #include <media/NdkImage.h>
 #include <media/NdkImageReader.h>
 #include <atomic>
+#include <chrono>
 #include <mutex>
+#include <optional>
+
+using FrameClock = std::chrono::steady_clock;
 
 struct NativeCapturer {
+    std::optional<FrameClock::time_point> fallbackUntil;
     AImageReader *reader = nullptr;
     ANativeWindow *window = nullptr;
     AImageReader_ImageListener listener{};
@@ -29,14 +34,28 @@ int64_t GetFrameCount() {
 }
 
 // The caller holds the callback lock until the frame buffer has a reader.
-bool ConvertPendingFrameLocked() {
+bool PrepareFrameForReadLocked() {
     if (g_stopping.load(std::memory_order_acquire)) return false;
-    if (!g_pendingFrame) return true;
-    AHardwareBuffer *buffer = nullptr;
-    if (AImage_getHardwareBuffer(g_pendingFrame.get(), &buffer) != AMEDIA_OK ||
-        !WriteHardwareBufferToFrame(buffer)) return false;
-    g_pendingFrame.reset();
-    return true;
+
+    auto &deadline = g_capturer->fallbackUntil;
+    if (g_pendingFrame) {
+        AHardwareBuffer *buffer = nullptr;
+        auto result = FrameWriteResult::Invalid;
+        if (AImage_getHardwareBuffer(g_pendingFrame.get(), &buffer) == AMEDIA_OK) {
+            result = WriteHardwareBufferToFrame(buffer);
+        }
+        // Only buffer contention can be resolved by releasing a reader.
+        if (result != FrameWriteResult::Busy) g_pendingFrame.reset();
+        if (result == FrameWriteResult::Written) {
+            deadline.reset();
+            return true;
+        }
+        // Bound stale reads from the first failure, even if more bad frames arrive.
+        if (!deadline) {
+            deadline = FrameClock::now() + std::chrono::seconds(1);
+        }
+    }
+    return !deadline || FrameClock::now() < *deadline;
 }
 
 static void onImageAvailable(void *context, AImageReader *reader) {
