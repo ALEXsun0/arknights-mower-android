@@ -33,7 +33,7 @@ jobs:
       - name: Test native frame capture on the host
         run: bash android/app/src/test/native/run.sh
       - name: Test checked-in Android source
-        run: bash android/gradlew -p android :app:testDebugUnitTest --console=plain
+        uses: ./.github/actions/test-android-host
       - name: Upload Android test failure reports
         if: failure()
         uses: actions/upload-artifact@v4
