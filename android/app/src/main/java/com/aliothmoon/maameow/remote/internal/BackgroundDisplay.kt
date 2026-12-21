@@ -1,6 +1,7 @@
 package com.aliothmoon.maameow.remote.internal
 
 import android.os.Build
+import android.view.Display
 import com.aliothmoon.maameow.constant.DefaultDisplayConfig
 import com.aliothmoon.maameow.third.Ln
 
@@ -46,7 +47,7 @@ object BackgroundDisplay {
     }
     private fun updateKeepAlive() {
         val id = session.displayId()
-        if (independent(id)) PowerController.startVirtualDisplayKeepAlive(id)
+        if (id > 0) PowerController.startVirtualDisplayKeepAlive(id, independent(id))
         else PowerController.stopVirtualDisplayKeepAlive()
     }
     @Synchronized fun start(): Int = try {
@@ -69,7 +70,9 @@ object BackgroundDisplay {
         if (Build.VERSION.SDK_INT < 34 || !independent(id)) return true
         val power = com.aliothmoon.maameow.third.wrappers.ServiceManager.getPowerManager()
         return wakeIndependentDisplay(Build.VERSION.SDK_INT, power.displayInteractive(id)) {
-            power.wakeUp(id) && pollUntil(750) { power.displayInteractive(id) == true }
+            power.wakeUp(id) && pollUntil(750) {
+                power.displayInteractive(id) == true && session.state() == Display.STATE_ON
+            }
         }
     }
 

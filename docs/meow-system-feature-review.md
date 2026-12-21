@@ -20,7 +20,7 @@ Mower 保留固定 1920×1080 分辨率、现有 AIDL 事务编号以及本地�
 [MAA-Meow v0.30.1 源码](https://github.com/Aliothmoon/MAA-Meow/tree/a1491e1571498748b9858b9e9f514c96898d2a8a)提供触控、虚拟显示、截图和预览实现。对应提交及适配范围见 [UPSTREAM.json](../UPSTREAM.json) 的 `android_host_0_30_1`。Mower 保留 1080p 画面、原生控制库接口和 Python 调度。
 
 - 主屏和虚拟屏分别维护触点。系统明确拒绝按下事件时，触控层可在清理残留指针后重试一次。超时或服务断开时不重放输入。
-- 只给独立显示组的虚拟屏保活。重连时若确认独立虚拟屏已休眠，Android 16 及以上版本尝试定向唤醒。无法唤醒时，沿用 Mower 重连前的任务与手动操作检查，再重建显示器。
+- 未开启[假熄屏挂机](#假熄屏挂机)时，只给独立显示组的虚拟屏保活。重连时若确认独立虚拟屏已休眠，Android 16 及以上版本尝试定向唤醒。无法唤醒时，沿用 Mower 重连前的任务与手动操作检查，再重建显示器。
 - 截图和 MAA 取帧时转换最新画面，帧率统计按采集到的帧数计算。画中画预览的最小帧间隔为 50 毫秒。预览代理、原生窗口和采集画面分别由持有方释放。
 - 后台进程异常退出后，仍在运行的启动器执行一次恢复。恢复进程取得独占锁并确认退出进程的身份后，尝试恢复面板、自动熄屏超时和游戏声音。若启动器也被终止，下次启动后台进程时读取恢复记录。任务结束后，自动锁屏需等到屏保窗口移除且屏幕恢复成功。
 - 实验性唤醒保护通过 Android JobScheduler 启动独立进程，将同一预约交给主进程核对。原生设置和手动输入条件见 [Android 使用说明](../README.md)。
@@ -64,18 +64,24 @@ Mower 保留固定 1920×1080 分辨率、现有 AIDL 事务编号以及本地�
 
 首页「假熄屏挂机」替代原「一键息屏」，需要后台服务就绪，手动模式不需要悬浮窗权限。实现参考 [fakeScreen 公开源码](https://github.com/chuyb-re/fakeScreen/tree/87e220c0080d5e24e44156abea4a0489ab767b39)：先确保 Android 处于交互状态，再将自动熄屏超时临时设为最大值 `2147483647`，最后通过 `SurfaceControl` 关闭物理面板。游戏沿用现有 Legacy 或 VDM 后台显示器。
 
+Android 12 及以上版本在假熄屏期间按游戏所在的显示器编号申请屏幕唤醒锁，防止虚拟屏因空闲超时而休眠。即使虚拟屏和主屏共用显示组，Mower 也会每 4 秒向两者报告用户活动。虚拟屏在假熄屏期间创建或更换时，唤醒锁随之绑定到当前虚拟屏。恢复面板、移除虚拟屏或停止服务时释放对应的锁。
+
+参考 [MAA-Meow 的独立显示组保活检查](https://github.com/Aliothmoon/MAA-Meow/commit/70a1c7f22c49a7bcfcdab2af05f2d022a8e20e4a)，Android 14 及以上版本在假熄屏期间每 12 秒检查一次独立虚拟屏的交互状态。确认休眠后，Android 16 及以上版本只向该虚拟屏发出一次唤醒请求。状态未知时不唤醒，持续休眠时不重复发送。
+
+后台日志中的 `wakeLockDisplay` 表示申请成功的虚拟屏编号，`-1` 表示未持锁。系统拒绝申请时，Mower 记录警告，继续报告用户活动并暂停自动熄屏。Android 11 及以下版本只向主屏报告用户活动，不申请全局屏幕唤醒锁。
+
 手动模式不会因调度进入等待而退出，也会暂时阻止任务完成后的自动锁屏。返回应用、点击运行通知「恢复屏幕」、系统真正休眠或停止服务时恢复面板和原超时。实体电源键仍按系统原行为处理，部分手机需要短按两次才能恢复显示；本功能不提供全局电源键拦截，fakeScreen 原模块的此项能力需要 LSPosed。
 
 设置中的「任务期间显示黑色屏保」及「屏保期间使用假熄屏挂机」继续控制自动模式，保留原设置值。自动屏保仍需悬浮窗权限并支持长按退出，离开工作状态时恢复。手动进入失败会提示并恢复显示；自动硬件熄屏失败沿用黑色屏保。
 
 关闭面板前，原超时及所属 Android 用户原子写入 `/data/local/tmp/mower_screen_timeout`。重复进入保留原值；若用户在外部改过超时，下次进入前保存新值。退出时先恢复面板，再恢复超时并释放物理屏保活；外部已修改的超时值予以保留。失败时保留恢复记录，后台重连和退出也会尝试恢复。回退 APK 前应先恢复显示或停止新版服务，让新版清理超时记录；仅替换代码不能自动恢复已改写的系统设置。
 
-物理面板成功关闭时可以减少屏幕耗电和持续显示导致的烧屏风险，CPU/GPU 仍耗电。仅显示黑色屏保时，LCD 背光仍工作，OLED 的固定亮字仍有老化风险。最大超时、CPU 唤醒锁及前台服务都不能保证厂商不冻结或杀死进程。本次的超时设置恢复、屏幕事件和整夜调度尚待实机验证，旧版一键关屏的实机结果不替代本次验证。
+物理面板成功关闭时可以减少屏幕耗电和持续显示导致的烧屏风险，CPU/GPU 仍耗电。仅显示黑色屏保时，LCD 背光仍工作，OLED 的固定亮字仍有老化风险。唤醒锁无法阻止用户主动锁屏或厂商系统冻结、终止进程。超时设置恢复、屏幕事件、虚拟屏保活和整夜调度仍需在目标设备上验证。
 
 屏幕操作沿用原生 `systemRpc` Binder 能力，仅供持有后台服务引用的应用调用；没有新增 HTTP、WebSocket 或 Python 桥接操作，不改变现有网络访问令牌边界。定向离线验证覆盖面板操作顺序、超时持久恢复、外部设置变更、Android 用户切换、失败补偿及实际调度监测中的手动关屏保护：
 
 ```sh
-ANDROID_HOME=/path/to/android-sdk bash android/gradlew -p android :app:testDebugUnitTest --tests '*FakeScreenPowerSessionTest' --tests '*ScreenTimeoutOverrideTest' --tests '*ScreenPowerSessionTest' --tests '*DisplayKeepAliveTargetsTest' --tests '*TaskCyclePolicyTest' --tests '*MowerRuntimeMonitorTest' :app:lintDebug --console=plain
+ANDROID_HOME=/path/to/android-sdk bash android/gradlew -p android :app:testDebugUnitTest --tests '*FakeScreenPowerSessionTest' --tests '*ScreenTimeoutOverrideTest' --tests '*ScreenPowerSessionTest' --tests '*DisplayKeepAliveTargetsTest' --tests '*DisplayWakeLockTest' --tests '*TaskCyclePolicyTest' --tests '*MowerRuntimeMonitorTest' :app:lintDebug --console=plain
 ```
 
 ## 发布记录摘录

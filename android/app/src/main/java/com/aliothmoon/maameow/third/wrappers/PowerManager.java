@@ -1,8 +1,11 @@
 package com.aliothmoon.maameow.third.wrappers;
 
+import android.os.Binder;
 import android.os.Build;
+import android.os.IBinder;
 import android.os.IInterface;
 import android.os.SystemClock;
+import android.os.WorkSource;
 
 import com.aliothmoon.maameow.constant.AndroidVersions;
 import com.aliothmoon.maameow.third.FakeContext;
@@ -67,6 +70,39 @@ public final class PowerManager {
             }
         }
         return isScreenOnMethod;
+    }
+
+    /** 仅保持目标显示组唤醒，不主动点亮手机，也不申请全局屏幕锁。 */
+    @SuppressWarnings("deprecation")
+    public AutoCloseable acquireDisplayWakeLock(int displayId) throws ReflectiveOperationException {
+        if (displayId <= 0 || Build.VERSION.SDK_INT < AndroidVersions.API_31_ANDROID_12) {
+            throw new IllegalArgumentException("Expected a virtual display on Android 12+");
+        }
+        Class<?> cls = manager.getClass();
+        Method release = cls.getMethod("releaseWakeLock", IBinder.class, int.class);
+        IBinder token = new Binder();
+        int flags = android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK;
+        String tag = "mower:virtual-display";
+        try {
+            if (Build.VERSION.SDK_INT >= AndroidVersions.API_33_ANDROID_13) {
+                cls.getMethod("acquireWakeLock", IBinder.class, int.class, String.class, String.class,
+                        WorkSource.class, String.class, int.class, Class.forName("android.os.IWakeLockCallback"))
+                        .invoke(manager, token, flags, tag, FakeContext.PACKAGE_NAME, null, null, displayId, null);
+            } else {
+                cls.getMethod("acquireWakeLock", IBinder.class, int.class, String.class, String.class,
+                        WorkSource.class, String.class, int.class)
+                        .invoke(manager, token, flags, tag, FakeContext.PACKAGE_NAME, null, null, displayId);
+            }
+        } catch (InvocationTargetException failure) {
+            // Binder 可能在系统已经持锁后才报告异常。
+            try {
+                release.invoke(manager, token, 0);
+            } catch (ReflectiveOperationException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+        return () -> release.invoke(manager, token, 0);
     }
 
     public boolean wakeUp(int displayId) {

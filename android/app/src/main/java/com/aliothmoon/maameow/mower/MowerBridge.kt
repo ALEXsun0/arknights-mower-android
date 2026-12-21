@@ -2,7 +2,9 @@ package com.aliothmoon.maameow.mower
 
 import android.content.Context
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.util.Base64
+import android.view.Display
 import com.aliothmoon.maameow.RemoteService
 import com.aliothmoon.maameow.manager.RemoteServiceManager
 import kotlinx.coroutines.runBlocking
@@ -57,7 +59,7 @@ class MowerBridge(private val context: Context, private val token: String,
     }
 
     private fun wake(s: RemoteService, dismiss: Boolean): JSONObject {
-        val power = context.getSystemService(android.os.PowerManager::class.java)
+        val power = context.getSystemService(PowerManager::class.java)
         val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)
         if (!power.isInteractive) system(s, "wake")
         for (i in 0 until 20) { if (power.isInteractive) break; Thread.sleep(100) }
@@ -183,7 +185,24 @@ class MowerBridge(private val context: Context, private val token: String,
         return JSONObject().put("activated", activated).put("component_hash", installed)
     }
 
-    private fun displayStatus(s: RemoteService): JSONObject = system(s, "display_status") as JSONObject
+    private class DisplayStatus(result: JSONObject) {
+        val id = result.getInt("display_id")
+        val valid = id > 0 && result.getBoolean("display_valid")
+        val state = result.optInt("display_state", Display.STATE_UNKNOWN)
+        val wakeOk = valid && result.getBoolean("display_wake_ok")
+        val readyForGame get() = wakeOk && state == Display.STATE_ON
+    }
+
+    private fun displayStatus(s: RemoteService) = DisplayStatus(system(s, "display_status") as JSONObject)
+
+    private fun prepareGameDisplay(s: RemoteService, observed: DisplayStatus? = null) {
+        if (settings.enabled("wake_on_launch")) {
+            wake(s, settings.enabled("dismiss_keyguard"))
+            prepareDisplay(s, displayStatus(s))
+        } else {
+            prepareDisplay(s, observed ?: displayStatus(s))
+        }
+    }
 
     private fun prepare(p: JSONObject): JSONObject {
         val useVdm = settings.enabled("use_vdm")
@@ -198,16 +217,37 @@ class MowerBridge(private val context: Context, private val token: String,
             check(reloadCore(hash).getBoolean("activated")) { "MAA 核心等待空闲切换，请结束当前任务或手动操作后重新连接" }
             return prepare(p)
         }
+        prepareDisplay(current, displayStatus(current), DisplaySetup(requested, coreState, hash, useVdm))
+        return status()
+    }
+
+    private data class DisplaySetup(
+        val game: String, val coreState: JSONObject, val hash: String, val useVdm: Boolean,
+    )
+
+    // Tasks reuse the active backend and MAA core even if an update is pending.
+    private fun prepareDisplay(current: RemoteService, display: DisplayStatus, setup: DisplaySetup? = null) {
+        val requested = setup?.game ?: packageName
         val sameService = prepared && current.asBinder() == serviceBinder
-        val currentDisplay = displayStatus(current)
-        val currentId = currentDisplay.getInt("display_id")
-        val displayValid = currentId > 0 && currentDisplay.getBoolean("display_valid")
+        check(setup != null || sameService) { "引擎连接已重建，请重新连接后台游戏" }
+        fun usable(status: DisplayStatus): Boolean {
+            if (!status.valid) return false
+            if (status.readyForGame || (setup != null && status.wakeOk)) return true
+            check(status.state != Display.STATE_UNKNOWN) { "无法确认后台显示器状态，请重新连接" }
+            check(context.getSystemService(PowerManager::class.java).isInteractive) {
+                "后台显示器处于休眠状态，请先唤醒手机后再打开游戏"
+            }
+            return false
+        }
+        val currentId = display.id
+        val displayValid = usable(display)
         check(!MowerService.stopping) { "Mower 服务正在停止" }
-        if (sameService && requested == packageName && displayValid && currentId == displayId) return status()
+        if (sameService && requested == packageName && displayValid && currentId == displayId) return
 
         val replaceDisplay = !displayValid && (currentId > 0 || sameService)
         if (replaceDisplay || (sameService && currentId != displayId)) {
-            check(!coreState.optBoolean("running")) { "MAA 正在运行，请先停止当前任务再重新连接后台显示器" }
+            val maa = setup?.coreState ?: JSONObject(current.maaRpc("{\"method\":\"maa_status\"}")).getJSONObject("result")
+            check(!maa.getBoolean("running")) { "MAA 正在运行，请先停止当前任务再重新连接后台显示器" }
             check(!MowerService.manual && !MowerService.previewing && !MowerService.unlocking) {
                 "请退出游戏画面或结束解锁后再重新连接后台显示器"
             }
@@ -222,19 +262,23 @@ class MowerBridge(private val context: Context, private val token: String,
             restoreAudio(current)
             recoveredBinder = current.asBinder()
             if (replaceDisplay) current.stopVirtualDisplay()
-            check(current.setVirtualDisplayMode(if (useVdm) 3 else 2)) { "后台显示模式设置失败，请停止并重新启动服务；VDM 需要 Android 14 或更高版本" }
-            current.setVirtualDisplayResolution(1920, 1080, 320)
+            if (setup != null) {
+                check(current.setVirtualDisplayMode(if (setup.useVdm) 3 else 2)) { "后台显示模式设置失败，请停止并重新启动服务；VDM 需要 Android 14 或更高版本" }
+                current.setVirtualDisplayResolution(1920, 1080, 320)
+            }
             val startedId = current.startVirtualDisplay()
             check(startedId > 0) { "无法创建后台游戏显示器" }
-            val component = java.io.File(context.filesDir, "mower-data/maa-component.zip")
-            check(current.installCore(ParcelFileDescriptor.open(component, ParcelFileDescriptor.MODE_READ_ONLY), hash))
+            if (setup != null) {
+                val component = java.io.File(context.filesDir, "mower-data/maa-component.zip")
+                check(current.installCore(ParcelFileDescriptor.open(component, ParcelFileDescriptor.MODE_READ_ONLY), setup.hash))
+            }
             startedId
         }
         val connected = JSONObject(current.maaRpc(JSONObject().put("method", "maa_prepare")
             .put("params", JSONObject().put("bridge_library", java.io.File(context.applicationInfo.nativeLibraryDir, "libbridge.so").path)).toString()))
         check(connected.getBoolean("ok")) { connected.optString("error") }
         val confirmedDisplay = displayStatus(current)
-        check(confirmedDisplay.getInt("display_id") == targetId && confirmedDisplay.getBoolean("display_valid")) {
+        check(confirmedDisplay.id == targetId && usable(confirmedDisplay)) {
             "重新连接期间后台显示器已失效，请重试"
         }
         check(!MowerService.stopping) { "Mower 服务正在停止" }
@@ -243,7 +287,6 @@ class MowerBridge(private val context: Context, private val token: String,
         displayId = targetId
         nextGameProbe = 0L
         prepared = true
-        return status()
     }
 
     @Synchronized fun gameState(): JSONObject {
@@ -282,8 +325,13 @@ class MowerBridge(private val context: Context, private val token: String,
         if (captureDemand && now < nextGameProbe) return false
         val s = ensurePrepared()
         val alive = s.isAppAlive(packageName) == 1
-        if (alive && s.isAppOnVirtualDisplay(packageName)) { nextGameProbe = now + 5000; return false }
-        if (alive && !settings.enabled("recover_game")) return false
+        val onDisplay = alive && s.isAppOnVirtualDisplay(packageName)
+        if (alive && !onDisplay && !settings.enabled("recover_game")) return false
+        val observed = if (onDisplay) displayStatus(s) else null
+        if (observed != null && observed.id == displayId && observed.readyForGame) {
+            nextGameProbe = now + 5000
+            return false
+        }
         if (!alive) recordGameExit()
         // Do not interrupt a live MAA controller and accidentally report its task as completed.
         val maa = JSONObject(s.maaRpc("{\"method\":\"maa_status\"}")).getJSONObject("result")
@@ -292,7 +340,7 @@ class MowerBridge(private val context: Context, private val token: String,
         // If recovery fails, the monitor must still know a working task needs the game.
         expectedGameRunning = true
         check(gameRecovery.acquire(now)) { "游戏短时间内反复退出，已限制自动恢复，请查看诊断日志" }
-        if (settings.enabled("wake_on_launch")) wake(s, settings.enabled("dismiss_keyguard"))
+        prepareGameDisplay(s, observed)
         check(s.mowerGame(packageName, true)) { "后台游戏自动恢复失败" }
         lastAliveMs = System.currentTimeMillis()
         expectedGameRunning = true
@@ -422,7 +470,7 @@ class MowerBridge(private val context: Context, private val token: String,
             "game_status" -> JSONObject().put("alive", s.isAppAlive(packageName) == 1)
                 .put("on_display", s.isAppAlive(packageName) == 1 && s.isAppOnVirtualDisplay(packageName))
             "launch", "exit_game" -> {
-                if (method == "launch" && settings.enabled("wake_on_launch")) wake(s, settings.enabled("dismiss_keyguard"))
+                if (method == "launch") prepareGameDisplay(s)
                 check(s.mowerGame(packageName, method == "launch")) {
                     if (method == "launch") "游戏启动后未进入后台显示器" else "游戏关闭后进程仍在运行"
                 }
