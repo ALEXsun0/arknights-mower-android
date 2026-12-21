@@ -189,7 +189,8 @@ class MowerBridge(private val context: Context, private val token: String,
         val id = result.getInt("display_id")
         val valid = id > 0 && result.getBoolean("display_valid")
         val state = result.optInt("display_state", Display.STATE_UNKNOWN)
-        val readyForGame get() = valid && state == Display.STATE_ON
+        val wakeOk = valid && result.getBoolean("display_wake_ok")
+        val readyForGame get() = wakeOk && state == Display.STATE_ON
     }
 
     private fun displayStatus(s: RemoteService) = DisplayStatus(system(s, "display_status") as JSONObject)
@@ -230,8 +231,8 @@ class MowerBridge(private val context: Context, private val token: String,
         val sameService = prepared && current.asBinder() == serviceBinder
         check(setup != null || sameService) { "引擎连接已重建，请重新连接后台游戏" }
         fun usable(status: DisplayStatus): Boolean {
-            if (setup != null || !status.valid) return status.valid
-            if (status.readyForGame) return true
+            if (!status.valid) return false
+            if (status.readyForGame || (setup != null && status.wakeOk)) return true
             check(status.state != Display.STATE_UNKNOWN) { "无法确认后台显示器状态，请重新连接" }
             check(context.getSystemService(PowerManager::class.java).isInteractive) {
                 "后台显示器处于休眠状态，请先唤醒手机后再打开游戏"

@@ -47,6 +47,7 @@ class MaaCoreReloadTest {
         var displayValid = false
         var displayState = Display.STATE_ON
         var displayProbes = 0
+        var wakeOk = true
         var nextDisplayId = generation + 10
         var failMaaPrepare = false
         var invalidateDuringMaaPrepare = false
@@ -82,8 +83,7 @@ class MaaCoreReloadTest {
                     check(JSONObject(args!![0] as String).getString("action") == "display_status")
                     displayProbes++
                     JSONObject().put("ok", true).put("result",
-                        JSONObject().put("display_id", displayId).put("display_valid", displayValid)
-                            .put("display_state", displayState)).toString()
+                        displayStatusResult(displayId, displayValid, { wakeOk }, { displayState })).toString()
                 }
                 "stopVirtualDisplay" -> {
                     events += "stop-display:$displayId"
@@ -97,6 +97,7 @@ class MaaCoreReloadTest {
                         displayId = nextDisplayId++
                         displayValid = true
                         displayState = Display.STATE_ON
+                        wakeOk = true
                     }
                     displayId
                 }
@@ -240,6 +241,41 @@ class MaaCoreReloadTest {
             assertEquals(1, current.displayProbes)
             assertEquals(listOf("game:1"), events)
         } finally { MowerService.active = false }
+    }
+
+    @Test fun failedWakeDoesNotInvalidateAnExistingDisplayOrBypassPhoneChecks() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        events.clear()
+        current.wakeOk = false
+        current.displayState = Display.STATE_UNKNOWN
+        assertFalse(call("launch").getBoolean("ok"))
+        assertFalse(call("prepare").getBoolean("ok"))
+        val power = shadowOf(RuntimeEnvironment.getApplication().getSystemService(PowerManager::class.java))
+        power.setIsInteractive(false)
+        MowerService.active = true
+        try {
+            current.gameAlive = true
+            current.displayState = Display.STATE_OFF
+            assertFalse(call("launch").getBoolean("ok"))
+            assertFalse(call("prepare").getBoolean("ok"))
+            assertThrows(IllegalStateException::class.java) { bridge.recoverTaskGame(captureDemand = true) }
+            assertTrue(events.isEmpty())
+            assertEquals(11, current.displayId)
+            assertTrue(call("status").getJSONObject("result").getBoolean("prepared"))
+        } finally {
+            power.setIsInteractive(true)
+            MowerService.active = false
+        }
+        assertTrue(call("launch").getBoolean("ok"))
+        assertEquals(listOf("stop-display:11", "display:1", "load:1", "game:1"), events)
+    }
+
+    @Test fun failedWakeIsNotReadyEvenWhenTheDisplayStillReportsOn() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        current.wakeOk = false
+        events.clear()
+        assertTrue(call("launch").getBoolean("ok"))
+        assertEquals(listOf("stop-display:11", "display:1", "load:1", "game:1"), events)
     }
 
     @Test fun sleepingPhoneAndUnknownDisplayDoNotCauseDestructiveReconnection() {

@@ -60,10 +60,10 @@ class BackgroundGameService : RemoteService.Stub() {
                 val power = com.aliothmoon.maameow.remote.internal.PowerController
                 power.setFakeScreenPower(p.getBoolean("on"))
             }
-            "display_status" -> org.json.JSONObject()
-                .put("display_id", BackgroundDisplay.getDisplayId())
-                .put("display_valid", BackgroundDisplay.isDisplayValid() && BackgroundDisplay.ensureAwake())
-                .put("display_state", BackgroundDisplay.getDisplayState())
+            "display_status" -> displayStatusResult(
+                BackgroundDisplay.getDisplayId(), BackgroundDisplay.isDisplayValid(),
+                BackgroundDisplay::ensureAwake, BackgroundDisplay::getDisplayState,
+            )
             "manual_text", "manual_paste" -> {
                 val target = display()
                 check(BackgroundDisplay.hasOwnFocus() && !maa.running()) { "需要独立焦点虚拟屏并停止 MAA" }
@@ -300,3 +300,11 @@ class BackgroundGameService : RemoteService.Stub() {
     private fun gameResumedOnDisplay(packageName: String, displayId: Int): Boolean =
         gameActivities(packageName).any { it.displayId == displayId && it.resumed }
 }
+
+internal fun displayStatusResult(
+    id: Int, valid: Boolean, ensureAwake: () -> Boolean, state: () -> Int,
+) = org.json.JSONObject()
+    .put("display_id", id)
+    .put("display_valid", valid)
+    .put("display_wake_ok", valid && ensureAwake())
+    .put("display_state", state())

@@ -92,6 +92,20 @@ class DisplayKeepAliveTargetsTest {
         assertEquals(listOf("lock:21", "panel:false", "panel:true", "panel:true", "release:21"), events)
     }
 
+    @Test fun sharedGroupReleasesAfterTransientFailureWithoutAnotherActivityTick() {
+        var closes = 0
+        val targets = DisplayKeepAliveTargets(34, {
+            AutoCloseable { check(++closes > 1) { "transient failure" } }
+        }, { events += it.message!! })
+        targets.virtual(21, independent = false)
+        targets.physical(0)
+        targets.physical(-1)
+        assertTrue(targets.snapshot().isEmpty())
+        assertEquals(-1, targets.lockedDisplay)
+        assertEquals(2, closes)
+        assertEquals(listOf("transient failure"), events)
+    }
+
     @Test fun failedReleaseKeepsTheTokenForCleanup() {
         var fail = true
         val targets = DisplayKeepAliveTargets(34, { id ->
@@ -107,7 +121,7 @@ class DisplayKeepAliveTargetsTest {
         fail = false
         targets.clear()
         assertEquals(-1, targets.lockedDisplay)
-        assertEquals(listOf("release failed", "release:21"), events)
+        assertEquals(listOf("release failed", "release failed", "release:21"), events)
     }
 
     @Test fun deniedLockPreservesActivityAndCanBeAcquiredOnNextSession() {

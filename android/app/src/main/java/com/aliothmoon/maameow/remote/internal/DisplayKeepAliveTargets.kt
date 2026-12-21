@@ -42,7 +42,15 @@ internal class DisplayKeepAliveTargets(
         val target = fakeScreenTarget()
         if (target == lockedDisplay) return
         try {
-            wakeLock?.close()
+            wakeLock?.let { lock ->
+                try {
+                    lock.close()
+                } catch (failure: Exception) {
+                    // 退出假熄屏后可能不再有保活任务，立即用原令牌再释放一次。
+                    reportFailure(failure)
+                    lock.close()
+                }
+            }
             wakeLock = null
             lockedDisplay = -1
             if (target > 0) {
