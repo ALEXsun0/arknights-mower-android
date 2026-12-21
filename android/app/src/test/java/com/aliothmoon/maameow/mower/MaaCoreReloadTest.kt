@@ -37,6 +37,7 @@ class MaaCoreReloadTest {
     private inner class Backend(val generation: Int) {
         val binder = Binder()
         var loaded = ""
+        var duringAudioCheck: () -> Unit = {}
         var running = false
         var gameAlive = false
         var installed = ""
@@ -48,6 +49,7 @@ class MaaCoreReloadTest {
         val remote = Proxy.newProxyInstance(RemoteService::class.java.classLoader,
             arrayOf(RemoteService::class.java)) { _, method, args ->
             backendCalls++
+            if (method.name == "isAppAlive") duringAudioCheck()
             when (method.name) {
                 "asBinder" -> binder
                 "maaRpc" -> {
@@ -62,8 +64,9 @@ class MaaCoreReloadTest {
                             if (invalidateDuringMaaPrepare) displayValid = false
                             "v6.$generation"
                         }
+                        "maa_start" -> { events += "start"; running = true; true }
                         "maa_stop" -> { running = false; true }
-                        "maa_reset" -> 0
+                        "maa_reset" -> { check(!running); events += "reset"; 0 }
                         else -> error("Unexpected MAA call: $request")
                     }
                     JSONObject().put("ok", true).put("result", result).toString()
@@ -330,5 +333,55 @@ class MaaCoreReloadTest {
         assertFalse(call("maa_reload").getBoolean("ok"))
         assertEquals(listOf("retire:1"), events)
         assertEquals(0, serviceRestarts)
+    }
+
+    @Test fun cancelledDuringAudioSetupDoesNotStartMaa() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        RuntimeEnvironment.getApplication().getSharedPreferences("android-system", 0)
+            .edit().putBoolean("mute_game", true).commit()
+        events.clear()
+        current.duringAudioCheck = { MowerService.stopping = true }
+        assertFalse(call("maa_start").getBoolean("ok"))
+        assertTrue(MowerService.stopping)
+        assertFalse(current.running)
+        assertEquals(listOf("reset"), events)
+    }
+
+    @Test fun manualTakeoverDuringSetupBlocksStartUntilControlReturns() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        RuntimeEnvironment.getApplication().getSharedPreferences("android-system", 0)
+            .edit().putBoolean("mute_game", true).commit()
+        events.clear()
+        current.duringAudioCheck = { MowerService.manual = true }
+        assertFalse(call("maa_start").getBoolean("ok"))
+        assertTrue(MowerService.manual)
+        assertEquals(listOf("reset"), events)
+        current.duringAudioCheck = {}
+        MowerService.manual = false
+        assertTrue(call("maa_start").getBoolean("ok"))
+        assertEquals(listOf("reset", "start"), events)
+    }
+
+    @Test fun cancellationCannotStopAnAlreadyRunningTask() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        current.running = true
+        MowerService.stopping = true
+        events.clear()
+        assertFalse(call("maa_start").getBoolean("ok"))
+        assertTrue(current.running)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun activeMaaKeepsItsConnectionWhenAskedToSwitchGame() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        current.running = true
+        events.clear()
+        assertTrue(call("prepare").getBoolean("ok"))
+        val other = JSONObject().put("package", "com.hypergryph.arknights.bilibili")
+        assertFalse(call("prepare", params = other).getBoolean("ok"))
+        assertTrue(events.isEmpty())
+        assertTrue(call("maa_stop").getBoolean("ok"))
+        assertTrue(call("prepare", params = other).getBoolean("ok"))
+        assertEquals(listOf("load:1"), events)
     }
 }

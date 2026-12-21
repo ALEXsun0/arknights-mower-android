@@ -55,6 +55,9 @@ class AndroidMaaCoreNavigationTest {
                 assertEquals(4, host.call(JSONObject().put("method", "maa_append")
                     .put("params", JSONObject().put("type", "Fight").put("params", JSONObject().put("stage", stage))), 0))
                 assertEquals(true, host.call(JSONObject().put("method", "maa_start"), 0))
+                assertThrows(IllegalStateException::class.java) {
+                    host.call(JSONObject().put("method", "maa_prepare"), 1)
+                }
                 val previous = target.readBytes()
                 try {
                     host.call(JSONObject().put("method", "maa_navigation")

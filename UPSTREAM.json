@@ -63,6 +63,17 @@
         "f6388f70b8e025306875f0e65e6d56480a53c575": "Opt-in Xiaomi screen activity during work",
         "0f6dd4ef2389b04c6c97760222d7ede096446da8": "Opt-in backup wake using JobScheduler and the existing Mower deadline"
       }
+    },
+    "android_host_0_30_2": {
+      "version": "v0.30.2",
+      "source_commit": "6bca55e6da4e54b6fe56a49b12a1f52fba1523d2",
+      "license": "AGPL-3.0",
+      "adaptations": {
+        "590e95294f1a0951f32598d083b957237229e61a": "Recheck service and manual control before MAA start. Reset only an idle queue on cancellation.",
+        "e18a068934f9d2a7c56e913b8b3f61cea41c81bf": "Reject reconnects while the MAA core is busy. Retain synchronous Binder calls and the existing callback.",
+        "6d30d90530423f4c5569c3d02f4931407b11ac37": "Reuse bridge_pixels.cpp and bridge_pixels.h. Adapt the pixel tests to the native host harness.",
+        "e4c37b08751ab0656cf8823879160afdb0806f59": "Report primary display power separately from interactivity in existing diagnostics."
+      }
     }
   },
   "maa": {
