@@ -2,12 +2,17 @@ package com.aliothmoon.maameow.mower
 
 import android.app.Activity
 import android.app.Application
+import android.os.Binder
 import android.os.Looper
 import android.view.MotionEvent
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ScrollView
+import com.aliothmoon.maameow.RemoteService
+import com.aliothmoon.maameow.manager.RemoteServiceManager
+import java.lang.reflect.Proxy
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -182,5 +187,57 @@ class GameControlsTest {
         assertTrue(controls.expanded)
         assertEquals("后台服务未启动", controls.status.text)
         assertTrue(actions.isEmpty())
+    }
+
+    @Test fun endingManualWhileHoldingGameCancelsTouchBeforeReleasingControl() {
+        val calls = mutableListOf<String>()
+        val binder = Binder()
+        val remote = Proxy.newProxyInstance(RemoteService::class.java.classLoader,
+            arrayOf(RemoteService::class.java)) { _, method, _ ->
+            when (method.name) {
+                "asBinder" -> binder
+                else -> { calls += "${method.name}:${MowerService.manual}"; null }
+            }
+        }
+        val service = RemoteServiceManager::class.java.getDeclaredField("service").apply { isAccessible = true }
+        val previous = service.get(RemoteServiceManager)
+        val host = Robolectric.buildActivity(MowerGameActivity::class.java).create()
+        try {
+            val activity = host.get()
+            val content = activity.findViewById<ViewGroup>(android.R.id.content)
+            val preview = content.descendants.filterIsInstance<SurfaceView>().single()
+            val menu = content.descendants.filterIsInstance<GameControls>().single()
+            // Enter an already connected manual session without a real display or task runner.
+            for (name in listOf("ready", "manual")) {
+                MowerGameActivity::class.java.getDeclaredField(name).apply {
+                    isAccessible = true
+                    setBoolean(activity, true)
+                }
+            }
+            service.set(RemoteServiceManager, remote)
+            MowerService.manual = true
+            menu.setManual(true)
+            menu.manualButton.isEnabled = true
+            preview.layout(0, 0, 640, 360)
+            fun finger(action: Int) {
+                val event = MotionEvent.obtain(0, 0, action, 320f, 180f, 0)
+                try { preview.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+            finger(MotionEvent.ACTION_DOWN)
+            finger(MotionEvent.ACTION_UP)
+            assertEquals(listOf("touchDown:true", "touchUp:true"), calls)
+            calls.clear()
+            finger(MotionEvent.ACTION_DOWN)
+            // A second finger operates the menu while the preview still owns the first.
+            menu.descendants.single { it.contentDescription?.endsWith("游戏菜单") == true }.performClick()
+            menu.manualButton.performClick()
+            assertFalse(MowerService.manual)
+            finger(MotionEvent.ACTION_UP)
+            assertEquals(listOf("touchDown:true", "touchCancel:true"), calls)
+        } finally {
+            service.set(RemoteServiceManager, previous)
+            MowerService.manual = false
+            host.destroy()
+        }
     }
 }

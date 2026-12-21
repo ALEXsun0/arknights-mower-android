@@ -15,6 +15,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.aliothmoon.maameow.ITouchEventCallback
+import com.aliothmoon.maameow.RemoteService
 import com.aliothmoon.maameow.manager.RemoteServiceManager
 import com.aliothmoon.maameow.mower.MowerStyle.chrome
 import com.aliothmoon.maameow.mower.MowerStyle.keepScreenOn
@@ -41,6 +42,7 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
     private val manualButton get() = controls.manualButton
     private var ready = false
     private var manual = false
+    private var touchOwner: RemoteService? = null
     private var targetWidth = 1920
     private var targetHeight = 1080
     private val callback = object : ITouchEventCallback.Stub() {
@@ -81,17 +83,37 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
         setContentView(layout); layout.requestApplyInsets()
         preview.setOnTouchListener { view, event ->
             val service = RemoteServiceManager.getInstanceOrNull()
-            if (!ready || !manual || service == null || isInPictureInPictureMode) return@setOnTouchListener true
+            if (!ready || !manual || service == null || isInPictureInPictureMode ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                cancelPreviewTouches()
+                return@setOnTouchListener true
+            }
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                cancelPreviewTouches()
+                touchOwner = service
+            } else if (service !== touchOwner) {
+                // Never replay a late move or release into a different manual session.
+                cancelPreviewTouches()
+                return@setOnTouchListener true
+            }
             fun point(index: Int) = ((event.getX(index) * 1920f / view.width).toInt().coerceIn(0, 1919)) to
                 ((event.getY(index) * 1080f / view.height).toInt().coerceIn(0, 1079))
             runCatching {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> { val i = event.actionIndex; val (x, y) = point(i); service.touchDown(x, y, event.getPointerId(i)) }
                     MotionEvent.ACTION_MOVE -> for (i in 0 until event.pointerCount) { val (x, y) = point(i); service.touchMove(x, y, event.getPointerId(i)) }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> { val i = event.actionIndex; val (x, y) = point(i); service.touchUp(x, y, event.getPointerId(i)) }
-                    MotionEvent.ACTION_CANCEL -> service.touchCancel()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                        val i = event.actionIndex
+                        val (x, y) = point(i)
+                        service.touchUp(x, y, event.getPointerId(i))
+                        if (event.actionMasked == MotionEvent.ACTION_UP) touchOwner = null
+                    }
                 }
-            }.onFailure { ready = false; controls.showError("输入连接中断，请返回后重新连接") }
+            }.onFailure {
+                cancelPreviewTouches()
+                ready = false
+                controls.showError("输入连接中断，请返回后重新连接")
+            }
             true
         }
         scope.launch {
@@ -116,8 +138,16 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun cancelPreviewTouches() {
+        val owner = touchOwner ?: return
+        touchOwner = null
+        runCatching { owner.touchCancel() }
+            .onFailure { android.util.Log.w("Mower", "取消游戏画面触点失败", it) }
+    }
+
     private fun toggleManual() {
         if (manual) {
+            cancelPreviewTouches()
             manual = false
             MowerService.manual = false
             controls.setManual(false)
@@ -186,6 +216,7 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
     override fun onUserLeaveHint() { super.onUserLeaveHint(); if (Build.VERSION.SDK_INT < 31 && AndroidSystemSettings(this).enabled("auto_pip")) enterPip() }
     override fun onPictureInPictureModeChanged(inPip: Boolean, config: Configuration) {
         super.onPictureInPictureModeChanged(inPip, config)
+        if (inPip) cancelPreviewTouches()
         controls.setPip(inPip)
         if (inPip) MowerService.previewing = true else hideSystemBars()
         runCatching { RemoteServiceManager.getInstanceOrNull()?.setPreviewPip(inPip) }
@@ -198,15 +229,27 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
     override fun surfaceCreated(holder: SurfaceHolder) = attachSurface()
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = attachSurface()
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        cancelPreviewTouches()
         val remote = RemoteServiceManager.getInstanceOrNull() ?: return
         runCatching { remote.setMonitorSurface(null) }
         runCatching { remote.setTouchMonitor(null) }
-        if (manual) runCatching { remote.touchCancel() }
     }
     override fun onStart() { super.onStart(); refreshLoop.start() }
     override fun onResume() { super.onResume(); if (ready) { MowerService.previewing = true; attachSurface(); updatePip() } }
-    override fun onStop() { refreshLoop.stop(); if (!isInPictureInPictureMode) MowerService.previewing = false; super.onStop() }
-    override fun onDestroy() { refreshLoop.stop(); if (manual) MowerService.manual = false; MowerService.previewing = false; scope.cancel(); super.onDestroy() }
+    override fun onStop() {
+        refreshLoop.stop()
+        cancelPreviewTouches()
+        if (!isInPictureInPictureMode) MowerService.previewing = false
+        super.onStop()
+    }
+    override fun onDestroy() {
+        refreshLoop.stop()
+        cancelPreviewTouches()
+        if (manual) MowerService.manual = false
+        MowerService.previewing = false
+        scope.cancel()
+        super.onDestroy()
+    }
     private inner class TouchLayer : View(this@MowerGameActivity) {
         val points = linkedMapOf<Int, Pair<Float, Float>>()
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99ffca28.toInt() }
