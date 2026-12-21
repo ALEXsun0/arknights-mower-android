@@ -223,6 +223,73 @@ class OfficialMowerReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'has not published'):
                     prepare.plan(publish=True, mower_channel=channel)
 
+    def test_dispatch_checks_last_regular_apk_before_publishing(self):
+        import prepare_distribution as prepare
+        import zipfile
+
+        tag = 'v4.1.6-alpha.17'
+        def release(version, name):
+            return {'tag_name': version, 'published_at': '2026-12-01T00:00:00Z', 'assets': [
+                {'name': name, 'digest': 'sha256:' + 'b'*64}
+            ]}
+
+        mower = release(tag, 'arknights-mower_4.1.6-alpha.17_android_arm64.zip')
+        maa = release('v6.23.5', 'MAAComponent-v6.23.5-android-arm64.tar.gz')
+        regular = release('v0.2.28', 'android-release.json')
+        dev = release('v0.2.29-dev.49', 'android-release.json')
+        android = [regular]
+        sources = {prepare.ANDROID_REPO: android, prepare.MAA_REPO: [maa]}
+        env = {'GITHUB_EVENT_NAME': 'repository_dispatch', 'MOWER_RELEASE_TAG': tag}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root/'mower.zip'
+            with zipfile.ZipFile(archive, 'w') as z:
+                z.writestr('mower-android.json', '{"format":2}')
+            def download(item, target, *args):
+                if item['name'] == 'android-release.json':
+                    return root/target.name
+                return archive
+
+            def descriptor(version, core, code):
+                return {
+                    'apk': {'version': version, 'version_code': code},
+                    'bundled': {'mower': {'tag': core}, 'maa': {'tag': maa['tag_name']}},
+                    'maa_python': json.loads((ROOT/'runtime/mower_android/maa-python.json').read_text()),
+                }
+
+            for name in ('scripts/bundled-release.json', 'android/app/build.gradle.kts',
+                         'runtime/mower_android/maa-python.json', 'runtime/mower_android/maa_adapter.py'):
+                (root/name).parent.mkdir(parents=True, exist_ok=True)
+                (root/name).write_bytes((ROOT/name).read_bytes())
+            with (
+                patch.dict(os.environ, env),
+                patch.object(prepare, 'ROOT', root),
+                patch.object(prepare, 'mower_release_by_tag', return_value=mower),
+                patch.object(prepare, 'releases', side_effect=sources.__getitem__),
+                patch.object(prepare, 'download', side_effect=download),
+                patch.object(prepare, 'host_digest', return_value='a'*64),
+            ):
+                latest = root/'previous-release.json'
+                latest.write_text(json.dumps(descriptor('0.2.28', 'v4.1.6-alpha.16.ge88bb76f', 48)))
+                planned = prepare.plan(publish=True)
+                self.assertEqual(planned['tag'], 'v0.2.29')
+                self.assertTrue(planned['publish'])
+                current = descriptor('0.2.28', tag, 48)
+                current['maa_python'] = planned['adapter']
+                latest.write_text(json.dumps(current))
+                self.assertFalse(prepare.plan(publish=True)['publish'])
+
+                android.append(dev)
+                latest.write_text(json.dumps(descriptor('0.2.29-dev.49', 'v4.1.6-alpha.16.g12345678', 49)))
+                (root/'previous-beta-release.json').write_text('{}')
+                with self.assertRaisesRegex(ValueError, 'Cannot determine'):
+                    prepare.plan(publish=True)
+                for newer in ('v4.1.6-alpha.18', 'v4.1.6', 'v4.1.6-alpha.18.g12345678'):
+                    with self.subTest(newer=newer):
+                        (root/'previous-beta-release.json').write_text(json.dumps(descriptor('0.2.28', newer, 48)))
+                        with self.assertRaisesRegex(ValueError, 'older than'):
+                            prepare.plan(publish=True)
+
     def test_dispatch_pins_the_requested_release_through_apply(self):
         self.test_official_archive_is_preferred_and_applied_with_its_dependencies(format=2, dispatched=True)
 
