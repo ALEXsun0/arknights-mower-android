@@ -11,14 +11,15 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.*
 import android.widget.*
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.aliothmoon.maameow.ITouchEventCallback
+import com.aliothmoon.maameow.RemoteService
 import com.aliothmoon.maameow.manager.RemoteServiceManager
-import com.aliothmoon.maameow.mower.MowerStyle.action
 import com.aliothmoon.maameow.mower.MowerStyle.chrome
 import com.aliothmoon.maameow.mower.MowerStyle.keepScreenOn
 import com.aliothmoon.maameow.mower.MowerStyle.dp
-import com.aliothmoon.maameow.mower.MowerStyle.label
-import com.aliothmoon.maameow.mower.MowerStyle.surface
 import kotlinx.coroutines.*
 
 /** Observation never interrupts scheduling. Manual input requires an explicit pause. */
@@ -37,11 +38,11 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
     )
     private lateinit var preview: SurfaceView
     private lateinit var touches: TouchLayer
-    private lateinit var status: TextView
-    private lateinit var bar: LinearLayout
-    private lateinit var manualButton: Button
+    private lateinit var controls: GameControls
+    private val manualButton get() = controls.manualButton
     private var ready = false
     private var manual = false
+    private var touchOwner: RemoteService? = null
     private var targetWidth = 1920
     private var targetHeight = 1080
     private val callback = object : ITouchEventCallback.Stub() {
@@ -57,69 +58,62 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state); chrome()
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK) }
-        bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; background = surface(MowerStyle.paper, 0); setPadding(dp(16), dp(6), dp(16), dp(6)) }
-        bar.addView(action("‹ 返回 WebUI") { finish() }, LinearLayout.LayoutParams(-2, dp(44)))
-        manualButton = action("手动操作") {
-            if (!ready) return@action
-            if (manual) { manual = false; MowerService.manual = false; manualButton.text = "手动操作"; updateStatus(); return@action }
-            manualButton.isEnabled = false
-            scope.launch {
-                try {
-                    val engine = MowerService.engine ?: error("后台服务未启动")
-                    engine.takeManualControl()
-                    manual = true; manualButton.text = "结束手动操作"; updateStatus()
-                } catch (e: Exception) { status.text = e.message }
-                finally { manualButton.isEnabled = true }
-            }
-        }
-        bar.addView(manualButton, LinearLayout.LayoutParams(-2, dp(44)).apply { marginStart = dp(8) })
-        bar.addView(action("游戏返回") { if (manual) scope.launch(Dispatchers.IO) { runCatching { RemoteServiceManager.getInstanceOrNull()?.mowerKey(4) } } }, LinearLayout.LayoutParams(-2, dp(44)).apply { marginStart = dp(8) })
-        bar.addView(action("输入") {
-            if (!ready || !manual) Toast.makeText(this, "请先进入手动操作", Toast.LENGTH_SHORT).show()
-            else if (manualButton.isEnabled) promptText()
-        }, LinearLayout.LayoutParams(-2, dp(44)))
-        bar.addView(action("小窗") { enterPip() }, LinearLayout.LayoutParams(-2, dp(44)).apply { marginStart = dp(8) })
-        status = label("正在连接后台画面…", 12f, MowerStyle.muted).apply { setPadding(dp(12), 0, 0, 0) }
-        bar.addView(status, LinearLayout.LayoutParams(-2, -2))
-        val controls = HorizontalScrollView(this).apply {
-            isFillViewport = true
-            addView(bar, ViewGroup.LayoutParams(-2, -2))
-        }
-        layout.addView(controls, LinearLayout.LayoutParams(-1, -2))
         preview = SurfaceView(this).apply { holder.addCallback(this@MowerGameActivity) }
         touches = TouchLayer()
-        val frame = FrameLayout(this)
-        frame.addView(preview, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
-        frame.addView(touches, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
-        frame.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-            val scale = minOf((right - left) / 1920f, (bottom - top) / 1080f)
-            val width = (1920 * scale).toInt(); val height = (1080 * scale).toInt()
-            if (width > 0 && height > 0 && (preview.width != width || preview.height != height)) {
-                preview.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.CENTER)
-                touches.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.CENTER)
-            }
-        }
-        layout.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        controls = GameControls(
+            this, ::toggleManual,
+            onGameBack = {
+                if (manual) scope.launch(Dispatchers.IO) {
+                    runCatching { RemoteServiceManager.getInstanceOrNull()?.mowerKey(4) }
+                }
+            },
+            onInput = { if (ready && manual && manualButton.isEnabled) promptText() },
+            onPip = if (supportedPip()) ::enterPip else null,
+            onExit = ::finish,
+        )
+        manualButton.isEnabled = false
+        val layout = GamePreviewLayout(preview, touches, controls)
         layout.setOnApplyWindowInsetsListener { _, insets ->
             val safe = MowerStyle.safeInsets(insets)
-            bar.setPadding(safe.left + dp(16), safe.top + dp(6), safe.right + dp(16), dp(6))
-            layout.setPadding(0, 0, 0, if (isInPictureInPictureMode) 0 else insets.systemWindowInsetBottom); insets
+            if (isInPictureInPictureMode) layout.setPadding(0, 0, 0, 0)
+            else layout.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
         }
+        hideSystemBars()
         setContentView(layout); layout.requestApplyInsets()
         preview.setOnTouchListener { view, event ->
             val service = RemoteServiceManager.getInstanceOrNull()
-            if (!ready || !manual || service == null || isInPictureInPictureMode) return@setOnTouchListener true
+            if (!ready || !manual || service == null || isInPictureInPictureMode ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                cancelPreviewTouches()
+                return@setOnTouchListener true
+            }
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                cancelPreviewTouches()
+                touchOwner = service
+            } else if (service !== touchOwner) {
+                // Never replay a late move or release into a different manual session.
+                cancelPreviewTouches()
+                return@setOnTouchListener true
+            }
             fun point(index: Int) = ((event.getX(index) * 1920f / view.width).toInt().coerceIn(0, 1919)) to
                 ((event.getY(index) * 1080f / view.height).toInt().coerceIn(0, 1079))
             runCatching {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> { val i = event.actionIndex; val (x, y) = point(i); service.touchDown(x, y, event.getPointerId(i)) }
                     MotionEvent.ACTION_MOVE -> for (i in 0 until event.pointerCount) { val (x, y) = point(i); service.touchMove(x, y, event.getPointerId(i)) }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> { val i = event.actionIndex; val (x, y) = point(i); service.touchUp(x, y, event.getPointerId(i)) }
-                    MotionEvent.ACTION_CANCEL -> service.touchCancel()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                        val i = event.actionIndex
+                        val (x, y) = point(i)
+                        service.touchUp(x, y, event.getPointerId(i))
+                        if (event.actionMasked == MotionEvent.ACTION_UP) touchOwner = null
+                    }
                 }
-            }.onFailure { ready = false; status.text = "输入连接中断，请返回后重新连接" }
+            }.onFailure {
+                cancelPreviewTouches()
+                ready = false
+                controls.showError("输入连接中断，请返回后重新连接")
+            }
             true
         }
         scope.launch {
@@ -130,10 +124,55 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
                     engine.openGame()
                     val game = engine.gameState(); targetWidth = game.getInt("width"); targetHeight = game.getInt("height")
                 }
-                ready = true; MowerService.previewing = true; attachSurface(); updateStatus(); updatePip()
-            } catch (e: Exception) { status.text = e.message }
+                ready = true; manualButton.isEnabled = true
+                MowerService.previewing = true; attachSurface(); updateStatus(); updatePip()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { controls.showError(e.message) }
         }
     }
+
+    private fun hideSystemBars() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private fun cancelPreviewTouches() {
+        val owner = touchOwner ?: return
+        touchOwner = null
+        runCatching { owner.touchCancel() }
+            .onFailure { android.util.Log.w("Mower", "取消游戏画面触点失败", it) }
+    }
+
+    private fun toggleManual() {
+        if (manual) {
+            cancelPreviewTouches()
+            manual = false
+            MowerService.manual = false
+            controls.setManual(false)
+            if (ready) updateStatus() else manualButton.isEnabled = false
+            return
+        }
+        if (!ready) return
+        manualButton.isEnabled = false
+        scope.launch {
+            try {
+                val engine = MowerService.engine ?: error("后台服务未启动")
+                engine.takeManualControl()
+                manual = true
+                controls.setManual(true)
+                updateStatus()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Toast.makeText(this@MowerGameActivity, e.message, Toast.LENGTH_LONG).show() }
+            finally { manualButton.isEnabled = true }
+        }
+    }
+
+    override fun onBackPressed() {
+        if (controls.expanded) controls.collapse() else super.onBackPressed()
+    }
+
     private fun promptText() {
         val field = EditText(this).apply {
             isSingleLine = true
@@ -166,18 +205,20 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
 
     private fun updateStatus() {
         val fps = MowerService.monitor?.gameFps ?: -1f
-        status.text = (if (manual) "调度已暂停；返回后手动启动" else "仅查看 · 调度继续运行") + if (fps >= 0) " · ${fps.toInt()} FPS" else ""
+        controls.status.text = (if (manual) "调度已暂停，返回后手动启动" else "仅查看 · 调度继续运行") + if (fps >= 0) " · ${fps.toInt()} FPS" else ""
     }
     private fun supportedPip() = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
     private fun params(): PictureInPictureParams = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).apply {
         if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(ready && AndroidSystemSettings(this@MowerGameActivity).enabled("auto_pip"))
     }.build()
     private fun updatePip() { if (supportedPip()) runCatching { setPictureInPictureParams(params()) } }
-    private fun enterPip() { if (ready && supportedPip()) runCatching { enterPictureInPictureMode(params()) }.onFailure { status.text = "系统未允许画中画，请检查应用权限" } }
+    private fun enterPip() { if (ready && supportedPip()) runCatching { enterPictureInPictureMode(params()) }.onFailure { Toast.makeText(this, "系统未允许画中画，请检查应用权限", Toast.LENGTH_LONG).show() } }
     override fun onUserLeaveHint() { super.onUserLeaveHint(); if (Build.VERSION.SDK_INT < 31 && AndroidSystemSettings(this).enabled("auto_pip")) enterPip() }
     override fun onPictureInPictureModeChanged(inPip: Boolean, config: Configuration) {
-        super.onPictureInPictureModeChanged(inPip, config); (bar.parent as View).visibility = if (inPip) View.GONE else View.VISIBLE
-        if (inPip) MowerService.previewing = true
+        super.onPictureInPictureModeChanged(inPip, config)
+        if (inPip) cancelPreviewTouches()
+        controls.setPip(inPip)
+        if (inPip) MowerService.previewing = true else hideSystemBars()
         runCatching { RemoteServiceManager.getInstanceOrNull()?.setPreviewPip(inPip) }
         window.decorView.requestApplyInsets()
     }
@@ -188,15 +229,27 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
     override fun surfaceCreated(holder: SurfaceHolder) = attachSurface()
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = attachSurface()
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        cancelPreviewTouches()
         val remote = RemoteServiceManager.getInstanceOrNull() ?: return
         runCatching { remote.setMonitorSurface(null) }
         runCatching { remote.setTouchMonitor(null) }
-        if (manual) runCatching { remote.touchCancel() }
     }
     override fun onStart() { super.onStart(); refreshLoop.start() }
     override fun onResume() { super.onResume(); if (ready) { MowerService.previewing = true; attachSurface(); updatePip() } }
-    override fun onStop() { refreshLoop.stop(); if (!isInPictureInPictureMode) MowerService.previewing = false; super.onStop() }
-    override fun onDestroy() { refreshLoop.stop(); if (manual) MowerService.manual = false; MowerService.previewing = false; scope.cancel(); super.onDestroy() }
+    override fun onStop() {
+        refreshLoop.stop()
+        cancelPreviewTouches()
+        if (!isInPictureInPictureMode) MowerService.previewing = false
+        super.onStop()
+    }
+    override fun onDestroy() {
+        refreshLoop.stop()
+        cancelPreviewTouches()
+        if (manual) MowerService.manual = false
+        MowerService.previewing = false
+        scope.cancel()
+        super.onDestroy()
+    }
     private inner class TouchLayer : View(this@MowerGameActivity) {
         val points = linkedMapOf<Int, Pair<Float, Float>>()
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99ffca28.toInt() }
