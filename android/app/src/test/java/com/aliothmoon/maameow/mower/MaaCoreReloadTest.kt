@@ -3,6 +3,8 @@ package com.aliothmoon.maameow.mower
 import android.app.Application
 import android.os.Binder
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.view.Display
 import com.aliothmoon.maameow.RemoteService
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -17,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -42,6 +45,8 @@ class MaaCoreReloadTest {
         var installed = ""
         var displayId = -1
         var displayValid = false
+        var displayState = Display.STATE_ON
+        var displayProbes = 0
         var nextDisplayId = generation + 10
         var failMaaPrepare = false
         var invalidateDuringMaaPrepare = false
@@ -70,12 +75,15 @@ class MaaCoreReloadTest {
                 }
                 "installCore" -> { (args!![0] as ParcelFileDescriptor).close(); installed = args[1] as String; true }
                 "isAppAlive" -> if (gameAlive) 1 else 0
+                "isAppOnVirtualDisplay" -> gameAlive && displayValid
                 "setVirtualDisplayMode" -> true
                 "setVirtualDisplayResolution" -> null
                 "systemRpc" -> {
                     check(JSONObject(args!![0] as String).getString("action") == "display_status")
+                    displayProbes++
                     JSONObject().put("ok", true).put("result",
-                        JSONObject().put("display_id", displayId).put("display_valid", displayValid)).toString()
+                        JSONObject().put("display_id", displayId).put("display_valid", displayValid)
+                            .put("display_state", displayState)).toString()
                 }
                 "stopVirtualDisplay" -> {
                     events += "stop-display:$displayId"
@@ -88,6 +96,7 @@ class MaaCoreReloadTest {
                         events += "display:$generation"
                         displayId = nextDisplayId++
                         displayValid = true
+                        displayState = Display.STATE_ON
                     }
                     displayId
                 }
@@ -97,7 +106,14 @@ class MaaCoreReloadTest {
                     null
                 }
                 "touchCancel" -> null
-                "mowerGame" -> { events += "game:$generation"; gameAlive = true; true }
+                "mowerGame" -> {
+                    events += "game:$generation"
+                    if (args!![1] as Boolean) {
+                        check(displayValid && displayState == Display.STATE_ON) { "后台显示器处于休眠状态" }
+                        gameAlive = true
+                    } else gameAlive = false
+                    true
+                }
                 else -> error("Unexpected backend call: ${method.name}")
             }
         } as RemoteService
@@ -165,6 +181,100 @@ class MaaCoreReloadTest {
         assertTrue(motion(JSONObject("""{"kind":"UP","points":[[120,220]]}""")))
         assertEquals(listOf("touchDown:100, 200, 0", "touchMove:110, 210, 0",
             "touchMove:120, 220, 0", "touchUp:120, 220, 0"), events)
+    }
+
+    @Test fun launchAfterIdleReconnectsSleepingDisplayBeforeStartingGame() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        events.clear()
+        current.displayState = Display.STATE_OFF
+
+        val result = call("launch")
+        assertTrue(result.toString(), result.getBoolean("ok"))
+        assertEquals(listOf("stop-display:11", "display:1", "load:1", "game:1"), events)
+        assertEquals(12, call("status").getJSONObject("result").getInt("display_id"))
+
+        events.clear()
+        assertTrue(call("launch").getBoolean("ok"))
+        assertEquals(listOf("game:1"), events)
+    }
+
+    @Test fun captureRecoveryReconnectsUnwakeableDisplayWithoutActivatingPendingUpdate() {
+        prepareOld()
+        current.displayValid = false
+        MowerService.active = true
+        try {
+            assertTrue(bridge.recoverTaskGame(captureDemand = true))
+            assertEquals(listOf("stop-display:11", "display:1", "load:1", "game:1"), events)
+            assertEquals(oldHash, current.loaded)
+        } finally { MowerService.active = false }
+    }
+
+    @Test fun taskCaptureChecksPowerEvenWhenGameIsStillOnTheDisplay() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        current.gameAlive = true
+        current.displayState = Display.STATE_OFF
+        current.displayProbes = 0
+        events.clear()
+        MowerService.active = true
+        try {
+            assertTrue(bridge.recoverTaskGame(captureDemand = true))
+            assertEquals(listOf("stop-display:11", "display:1", "load:1", "game:1"), events)
+            assertEquals(2, current.displayProbes)
+        } finally { MowerService.active = false }
+    }
+
+    @Test fun healthyTaskCaptureAndIdleExitNeverRebuildTheDisplay() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        current.gameAlive = true
+        current.displayProbes = 0
+        events.clear()
+        MowerService.active = true
+        try {
+            assertFalse(bridge.recoverTaskGame(captureDemand = true))
+            assertEquals(1, current.displayProbes)
+            assertTrue(events.isEmpty())
+            current.displayState = Display.STATE_OFF
+            assertTrue(call("exit_game").getBoolean("ok"))
+            assertFalse(current.gameAlive)
+            assertFalse(bridge.recoverTaskGame())
+            assertEquals(1, current.displayProbes)
+            assertEquals(listOf("game:1"), events)
+        } finally { MowerService.active = false }
+    }
+
+    @Test fun sleepingPhoneAndUnknownDisplayDoNotCauseDestructiveReconnection() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        events.clear()
+        current.displayState = Display.STATE_UNKNOWN
+        assertFalse(call("launch").getBoolean("ok"))
+        current.displayState = Display.STATE_OFF
+        val power = shadowOf(RuntimeEnvironment.getApplication().getSystemService(PowerManager::class.java))
+        power.setIsInteractive(false)
+        try {
+            assertFalse(call("launch").getBoolean("ok"))
+            assertTrue(events.isEmpty())
+            assertTrue(call("status").getJSONObject("result").getBoolean("prepared"))
+        } finally { power.setIsInteractive(true) }
+    }
+
+    @Test fun launchCannotReplaceBusyDisplayOrUseFailedReconnection() {
+        assertTrue(call("prepare").getBoolean("ok"))
+        events.clear()
+        current.displayValid = false
+        for (flag in listOf("running", "manual", "preview", "unlock", "stop")) {
+            current.running = flag == "running"
+            MowerService.manual = flag == "manual"
+            MowerService.previewing = flag == "preview"
+            MowerService.unlocking = flag == "unlock"
+            MowerService.stopping = flag == "stop"
+            assertFalse(call("launch").getBoolean("ok"))
+            assertTrue(events.isEmpty())
+        }
+        MowerService.stopping = false
+        current.invalidateDuringMaaPrepare = true
+        assertFalse(call("launch").getBoolean("ok"))
+        assertEquals(listOf("stop-display:11", "display:1", "load:1"), events)
+        assertFalse(call("status").getJSONObject("result").getBoolean("prepared"))
     }
 
     @Test fun prepareReplacesInvalidDisplayWithoutReplayingFailedTap() {

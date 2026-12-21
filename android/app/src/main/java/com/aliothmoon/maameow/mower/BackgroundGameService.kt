@@ -63,6 +63,7 @@ class BackgroundGameService : RemoteService.Stub() {
             "display_status" -> org.json.JSONObject()
                 .put("display_id", BackgroundDisplay.getDisplayId())
                 .put("display_valid", BackgroundDisplay.isDisplayValid() && BackgroundDisplay.ensureAwake())
+                .put("display_state", BackgroundDisplay.getDisplayState())
             "manual_text", "manual_paste" -> {
                 val target = display()
                 check(BackgroundDisplay.hasOwnFocus() && !maa.running()) { "需要独立焦点虚拟屏并停止 MAA" }
