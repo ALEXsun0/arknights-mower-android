@@ -5,7 +5,9 @@ import android.os.ParcelFileDescriptor
 import android.util.Base64
 import com.aliothmoon.maameow.RemoteService
 import com.aliothmoon.maameow.manager.RemoteServiceManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataInputStream
@@ -13,6 +15,7 @@ import java.io.DataOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /** Private, authenticated, single-writer bridge to the embedded engine. */
@@ -25,6 +28,7 @@ class MowerBridge(private val context: Context, private val token: String,
     private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     val port: Int get() = listener.localPort
     @Volatile private var closed = false
+    private val takingControl = AtomicBoolean()
     private val settings = AndroidSystemSettings(context)
     private val audioRecovery = GameAudioRecovery(context)
     private var prepared = false
@@ -131,6 +135,23 @@ class MowerBridge(private val context: Context, private val token: String,
                 // The request is accepted before shutdown can close this bridge.
                 if (restart) updateRestart?.invoke()
             }
+        }
+    }
+
+    internal suspend fun takeManualControl(stopTasks: () -> Unit = NativeRuntimeClient::stopTasks) {
+        check(!MowerService.manual && takingControl.compareAndSet(false, true)) { "游戏正在手动接管" }
+        try {
+            withContext(Dispatchers.IO) {
+                check(!MowerService.stopping && MowerService.engine === this@MowerBridge) { "后台服务已切换或正在停止" }
+                // Python 停止过程中可能调用桥接服务，不能持有 dispatch 的锁。
+                stopTasks()
+                // 和最后一次启动检查及 Binder 调用串行，确保已经放行的启动先完成。
+                check(dispatch("maa_stop", JSONObject()) == true) { "MAA 任务尚未停止，请稍后重试" }
+            }
+            check(!closed && !MowerService.stopping && MowerService.engine === this) { "后台服务已切换或正在停止" }
+            MowerService.manual = true
+        } finally {
+            takingControl.set(false)
         }
     }
 
@@ -336,7 +357,7 @@ class MowerBridge(private val context: Context, private val token: String,
     }
 
     private fun checkMaaStart() {
-        if (!MowerService.stopping && !MowerService.manual && !MowerService.unlocking) return
+        if (!MowerService.stopping && !takingControl.get() && !MowerService.manual && !MowerService.unlocking) return
         // 仅清理原进程中尚未启动的队列，核心在同一临界区核对空闲状态。
         runCatching {
             val response = JSONObject(ensurePrepared().maaRpc("{\"method\":\"maa_reset\"}"))

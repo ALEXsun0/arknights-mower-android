@@ -9,6 +9,15 @@ import java.io.DataOutputStream
 import java.io.File
 import java.lang.reflect.Proxy
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Before
@@ -37,6 +46,8 @@ class MaaCoreReloadTest {
     private inner class Backend(val generation: Int) {
         val binder = Binder()
         var loaded = ""
+        var stopOk = true
+        var duringStart: () -> Unit = {}
         var duringAudioCheck: () -> Unit = {}
         var running = false
         var gameAlive = false
@@ -64,8 +75,8 @@ class MaaCoreReloadTest {
                             if (invalidateDuringMaaPrepare) displayValid = false
                             "v6.$generation"
                         }
-                        "maa_start" -> { events += "start"; running = true; true }
-                        "maa_stop" -> { running = false; true }
+                        "maa_start" -> { duringStart(); events += "start"; running = true; true }
+                        "maa_stop" -> { if (stopOk) running = false; stopOk }
                         "maa_reset" -> { check(!running); events += "reset"; 0 }
                         else -> error("Unexpected MAA call: $request")
                     }
@@ -130,6 +141,7 @@ class MaaCoreReloadTest {
     }
 
     @After fun cleanup() {
+        MowerService.engine = null
         bridge.close(); MowerService.stopping = false; MowerService.manual = false
         MowerService.previewing = false; MowerService.unlocking = false
     }
@@ -383,5 +395,73 @@ class MaaCoreReloadTest {
         assertTrue(call("maa_stop").getBoolean("ok"))
         assertTrue(call("prepare", params = other).getBoolean("ok"))
         assertEquals(listOf("load:1"), events)
+    }
+
+    @Test fun takeoverBlocksStartAfterStopBeforeUiResumes() = runBlocking {
+        assertTrue(call("prepare").getBoolean("ok"))
+        MowerService.engine = bridge
+        current.running = true
+        events.clear()
+        val queue = LinkedBlockingQueue<Runnable>()
+        val ui = Executor { queue.add(it) }.asCoroutineDispatcher()
+        val takeover = async(ui, start = CoroutineStart.UNDISPATCHED) {
+            bridge.takeManualControl { }
+        }
+        // Hold the UI continuation after both stop calls have returned.
+        val resume = checkNotNull(queue.poll(5, TimeUnit.SECONDS))
+        try {
+            assertFalse(current.running)
+            assertFalse(MowerService.manual)
+            assertFalse(call("maa_start").getBoolean("ok"))
+            assertFalse(current.running)
+        } finally {
+            resume.run()
+        }
+        takeover.await()
+        assertTrue(MowerService.manual)
+        assertFalse(call("maa_start").getBoolean("ok"))
+    }
+
+    @Test fun takeoverStopsStartAlreadyInsideBinder() = runBlocking {
+        assertTrue(call("prepare").getBoolean("ok"))
+        MowerService.engine = bridge
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val stopping = CountDownLatch(1)
+        current.duringStart = { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
+        val start = async(Dispatchers.IO) { call("maa_start") }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        val takeover = async(start = CoroutineStart.UNDISPATCHED) {
+            bridge.takeManualControl { stopping.countDown() }
+        }
+        try { assertTrue(stopping.await(5, TimeUnit.SECONDS)) }
+        finally { release.countDown() }
+        assertTrue(start.await().getBoolean("ok"))
+        takeover.await()
+        assertTrue(MowerService.manual)
+        assertFalse(current.running)
+    }
+
+    @Test fun failedStopDoesNotGrantControlOrBlockFutureStart() = runBlocking {
+        assertTrue(call("prepare").getBoolean("ok"))
+        MowerService.engine = bridge
+        current.stopOk = false
+        assertTrue(runCatching { bridge.takeManualControl { } }.isFailure)
+        assertFalse(MowerService.manual)
+        assertTrue(call("maa_start").getBoolean("ok"))
+    }
+
+    @Test fun takeoverBlocksStartBeforePythonStopAndClearsPendingOnFailure() = runBlocking {
+        assertTrue(call("prepare").getBoolean("ok"))
+        MowerService.engine = bridge
+        val failure = runCatching {
+            bridge.takeManualControl {
+                assertFalse(call("maa_start").getBoolean("ok"))
+                error("Python stop failed")
+            }
+        }.exceptionOrNull()
+        assertEquals("Python stop failed", failure?.message)
+        assertFalse(MowerService.manual)
+        assertTrue(call("maa_start").getBoolean("ok"))
     }
 }
