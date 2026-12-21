@@ -17,7 +17,11 @@ object PowerController {
     private const val USER_ACTIVITY_INTERVAL_MS = 4_000L
     private val file = File("/data/local/tmp/mower_power_off_flag")
 
-    private val keepAliveTargets = DisplayKeepAliveTargets()
+    private val keepAliveTargets = DisplayKeepAliveTargets(
+        sdk = Build.VERSION.SDK_INT,
+        acquire = { id -> ServiceManager.getPowerManager().acquireDisplayWakeLock(id) },
+        reportFailure = { Ln.w("$TAG: virtual display wake lock failed", it) },
+    )
     private val activityWorker = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "display-user-activity").apply { isDaemon = true }
     }
@@ -41,8 +45,8 @@ object PowerController {
                 screenTimeout.acquire()
                 startUserActivityKeepAlive(0)
             } else {
-                screenTimeout.restore()
-                stopUserActivityKeepAlive()
+                try { screenTimeout.restore() }
+                finally { stopUserActivityKeepAlive() }
             }
         },
         displayPower = { on ->
@@ -140,30 +144,39 @@ object PowerController {
         updateActivityTask()
     }
 
-    @Synchronized fun startVirtualDisplayKeepAlive(displayId: Int) {
+    @Synchronized fun startVirtualDisplayKeepAlive(displayId: Int, independent: Boolean) {
         require(displayId > 0)
-        keepAliveTargets.virtual(displayId)
+        keepAliveTargets.virtual(displayId, independent)
         updateActivityTask()
     }
 
     @Synchronized fun stopVirtualDisplayKeepAlive() {
-        keepAliveTargets.virtual(DefaultDisplayConfig.DISPLAY_NONE)
+        keepAliveTargets.virtual(DefaultDisplayConfig.DISPLAY_NONE, independent = false)
         updateActivityTask()
     }
 
     private fun updateActivityTask() {
-        val sdk = Build.VERSION.SDK_INT
-        val targets = keepAliveTargets.snapshot(sdk)
-        Ln.i("$TAG: userActivity targets=$targets")
+        val targets = keepAliveTargets.snapshot()
+        Ln.i("$TAG: userActivity targets=$targets wakeLockDisplay=${keepAliveTargets.lockedDisplay}")
         if (targets.isEmpty()) {
             activityTask?.cancel(false)
             activityTask = null
         } else if (activityTask == null) {
             activityTask = activityWorker.scheduleWithFixedDelay({
-                for (id in keepAliveTargets.snapshot(sdk)) {
+                for (id in keepAliveTargets.snapshot()) {
                     runCatching { ServiceManager.getPowerManager().userActivity(id) }
                         .onFailure { Ln.e("$TAG: display $id userActivity failed", it) }
                 }
+                runCatching {
+                    keepAliveTargets.checkSleep({ id ->
+                        if (ServiceManager.getDisplayManager().getDisplayGroupId(id) > 0)
+                            ServiceManager.getPowerManager().displayInteractive(id)
+                        else null
+                    }) { id ->
+                        val sent = Build.VERSION.SDK_INT >= 36 && ServiceManager.getPowerManager().wakeUp(id)
+                        Ln.w("$TAG: display $id asleep during fake screen, wake requested=$sent")
+                    }
+                }.onFailure { Ln.w("$TAG: virtual display sleep check failed", it) }
             }, 0, USER_ACTIVITY_INTERVAL_MS, TimeUnit.MILLISECONDS)
         }
     }

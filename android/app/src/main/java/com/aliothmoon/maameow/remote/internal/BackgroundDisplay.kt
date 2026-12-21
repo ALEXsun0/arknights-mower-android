@@ -47,7 +47,7 @@ object BackgroundDisplay {
     }
     private fun updateKeepAlive() {
         val id = session.displayId()
-        if (independent(id)) PowerController.startVirtualDisplayKeepAlive(id)
+        if (id > 0) PowerController.startVirtualDisplayKeepAlive(id, independent(id))
         else PowerController.stopVirtualDisplayKeepAlive()
     }
     @Synchronized fun start(): Int = try {
