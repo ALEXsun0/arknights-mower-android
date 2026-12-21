@@ -47,6 +47,15 @@ def latest_beta(items):
     return max(candidates, key=lambda r: (datetime.fromisoformat(r['published_at']), version_key(r['tag_name'])))
 
 
+def mower_release_by_tag(tag):
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-alpha\.[0-9]+)?', tag):
+        raise ValueError('Missing or invalid Mower release tag')
+    release = get_json(f'https://api.github.com/repos/{MOWER_REPO}/releases/tags/{tag}')
+    if release.get('draft') or release.get('tag_name') != tag:
+        raise ValueError(f'Mower release {tag} is unavailable')
+    return release
+
+
 def nightly_release():
     index = get_json('https://raw.githubusercontent.com/ArkMowers/MowerRelease/main/version/dev.json')
     tag = index.get('version', '')

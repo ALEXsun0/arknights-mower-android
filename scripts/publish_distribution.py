@@ -31,7 +31,7 @@ def notes(meta):
     elif m.get('source') == 'bundled' and m.get('branch') == 'alpha':
         text+=f"内置 Mower 更新至 **alpha `{m['revision'][:8]}`**（版本基线 {m['tag']}）；MAA 使用公测渠道最新发行 **{maa['tag']}**。\n"
     else:
-        text+=f"内置 Mower 更新至 **{m['tag']}**，MAA 更新至 **{maa['tag']}**，均按公测渠道选择最新公测或正式发行。\n"
+        text+=f"正式版 APK 内置 Mower 主仓发行版 **{m['tag']}** 和 MAA 公测渠道组件 **{maa['tag']}**。\n"
     text+='\n> 跑单设置提示：Android 推荐保持「跑单前置延时」5 分钟、「葛朗台缓冲时间」15 秒；前者为导航选人留余量，后者为确认入驻留余量。两项均可自行修改；设备较慢时可适当增加。\n'
     if m.get('note'): text+=f"Mower 打包说明：{m['note']}。\n"
     text+=('\n本期包含宿主功能或运行环境更新，可更新 APK。\n' if meta['apk']['host_update'] else '\n本期仅刷新内置组件，已安装相同宿主的用户无需更新 APK，可在 WebUI 分别更新组件。\n')

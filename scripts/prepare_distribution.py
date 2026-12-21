@@ -9,7 +9,10 @@ import sys
 import zipfile
 from pathlib import Path
 from host_fingerprint import host_digest
-from release_common import ANDROID_REPO, MOWER_REPO, MAA_REPO, releases, latest_beta, asset, download, version_key, nightly_release, android_version_key
+from release_common import (
+    ANDROID_REPO, MOWER_REPO, MAA_REPO, releases, latest_beta, asset, download,
+    version_key, mower_release_by_tag, nightly_release, android_version_key,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,7 +33,28 @@ def plan(publish=False, force=False, mower_channel='alpha'):
     if mower_channel == 'dev' and os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch':
         raise ValueError('Development APKs require a manual workflow_dispatch')
     baseline = json.loads((ROOT/'scripts/bundled-release.json').read_text())
-    mower = nightly_release() if mower_channel in ('alpha', 'dev') else latest_beta(releases(MOWER_REPO))
+    dispatched = os.environ.get('GITHUB_EVENT_NAME') == 'repository_dispatch'
+    if dispatched:
+        mower = mower_release_by_tag(os.environ.get('MOWER_RELEASE_TAG', ''))
+        mower_channel = 'beta'
+    elif mower_channel == 'beta':
+        mower = latest_beta(releases(MOWER_REPO))
+    else:
+        mower = nightly_release()
+    # Prefer an official update archive even if this tag was once bundled locally.
+    mower_asset_name = f"arknights-mower_{mower['tag_name'].removeprefix('v')}_android_arm64.zip"
+    if any(a['name'] == mower_asset_name for a in mower.get('assets', [])):
+        component = asset(mower, mower_asset_name)
+        mower_state = {'tag':mower['tag_name'], 'source':'release', 'asset':component}
+        if mower_channel in ('alpha', 'dev'): mower_state['repository'] = 'ArkMowers/MowerRelease'
+    elif (not dispatched and mower_channel == 'beta'
+          and mower['tag_name'] == baseline['mower']['tag']
+          and baseline['mower']['source'] == 'bundled'):
+        # The old alpha.5 predates official Android archives. Only that configured
+        # bootstrap snapshot may fall back; a new incomplete release must retry.
+        mower_state = dict(baseline['mower'])
+    else:
+        raise ValueError(f"{mower['tag_name']} has not published {mower_asset_name} yet")
     maa = latest_beta(releases(MAA_REPO))
     android = [r for r in releases(ANDROID_REPO) if not r.get('draft') and android_version_key(r['tag_name'])]
     previous = {}; previous_release = max(android, key=lambda r: (android_version_key(r['tag_name']), r.get('published_at', ''))) if android else None
@@ -43,18 +67,6 @@ def plan(publish=False, force=False, mower_channel='alpha'):
         previous_beta = max(beta_releases, key=lambda r: android_version_key(r['tag_name'])) if beta_releases else None
         previous = (json.loads(download(asset(previous_beta, 'android-release.json'),
                     ROOT/'artifacts/previous-beta-release.json', 1024**2).read_text()) if previous_beta else {})
-    # Prefer an official update archive even if this tag was once bundled locally.
-    mower_asset_name = f"arknights-mower_{mower['tag_name'].removeprefix('v')}_android_arm64.zip"
-    if any(a['name'] == mower_asset_name for a in mower.get('assets', [])):
-        component = asset(mower, mower_asset_name)
-        mower_state = {'tag':mower['tag_name'], 'source':'release', 'asset':component}
-        if mower_channel in ('alpha', 'dev'): mower_state['repository'] = 'ArkMowers/MowerRelease'
-    elif mower_channel == 'beta' and mower['tag_name'] == baseline['mower']['tag'] and baseline['mower']['source'] == 'bundled':
-        # The old alpha.5 predates official Android archives. Only that configured
-        # bootstrap snapshot may fall back; a new incomplete release must retry.
-        mower_state = dict(baseline['mower'])
-    else:
-        raise ValueError(f"{mower['tag_name']} has not published {mower_asset_name} yet")
     maa_asset = asset(maa, f"MAAComponent-{maa['tag_name']}-android-arm64.tar.gz")
     bundled = {'mower':mower_state, 'maa':{'tag':maa['tag_name'], 'asset':maa_asset}}
     gradle = (ROOT/'android/app/build.gradle.kts').read_text()

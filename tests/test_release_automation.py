@@ -144,7 +144,7 @@ class SnapshotTests(unittest.TestCase):
 
 
 class OfficialMowerReleaseTests(unittest.TestCase):
-    def test_official_archive_is_preferred_and_applied_with_its_dependencies(self, format=1, channel="beta"):
+    def test_official_archive_is_preferred_and_applied_with_its_dependencies(self, format=1, channel="beta", dispatched=False):
         import prepare_distribution as prepare
         import shutil
         import zipfile
@@ -153,7 +153,9 @@ class OfficialMowerReleaseTests(unittest.TestCase):
             for name in ['scripts/bundled-release.json','android/app/build.gradle.kts','runtime/mower_android/maa-python.json','runtime/mower_android/maa_adapter.py','UPSTREAM.json']:
                 target=root/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/name,target)
             baseline=json.loads((root/'scripts/bundled-release.json').read_text())
-            tag=baseline['mower']['tag'] + ('.gaaaaaaaa' if channel in ('alpha', 'dev') else '')
+            tag = 'v4.1.6-alpha.17' if dispatched else baseline['mower']['tag']
+            if channel in ('alpha', 'dev'):
+                tag += '.gaaaaaaaa'
             version=tag.removeprefix('v')
             meta={'kind':'mower-android','format':1,'platform':'android','arch':'arm64','runtime_api':1,'python':'3.12','version':version,'revision':'a'*40}
             payload = b'official compressed runtime fixture'
@@ -176,8 +178,27 @@ class OfficialMowerReleaseTests(unittest.TestCase):
             responses={prepare.MOWER_REPO:[mower],prepare.MAA_REPO:[maa],prepare.ANDROID_REPO:[]}
             old=root/'runtime/arknights_mower/old.py';old.parent.mkdir(parents=True);old.write_text('# obsolete')
             config=root/'runtime/mower-data/conf.yml';config.parent.mkdir();config.write_text('keep configuration')
-            with patch.object(prepare,'ROOT',root),patch.object(prepare,'releases',side_effect=lambda repo:responses[repo]),patch.object(prepare,'nightly_release',return_value=mower),patch.dict(os.environ, {'GITHUB_EVENT_NAME':'workflow_dispatch'}),patch.object(prepare,'download',return_value=archive),patch.object(prepare,'host_digest',return_value='a'*64) as fingerprint:
-                plan=prepare.plan(publish=True) if channel == 'alpha' else prepare.plan(publish=True, mower_channel=channel)
+            event = 'repository_dispatch' if dispatched else 'workflow_dispatch'
+            if dispatched:
+                responses[prepare.MOWER_REPO] = [dict(mower, tag_name='v4.1.6-alpha.18')]
+            with (
+                patch.object(prepare, 'ROOT', root),
+                patch.object(prepare, 'releases', side_effect=lambda repo: responses[repo]),
+                patch.object(prepare, 'nightly_release', return_value=mower) as nightly,
+                patch('release_common.get_json', return_value=mower) as request,
+                patch.dict(os.environ, {'GITHUB_EVENT_NAME': event, 'MOWER_RELEASE_TAG': tag if dispatched else ''}),
+                patch.object(prepare, 'download', return_value=archive),
+                patch.object(prepare, 'host_digest', return_value='a'*64) as fingerprint,
+            ):
+                if dispatched:
+                    plan = prepare.plan(publish=True)
+                    nightly.assert_not_called()
+                    request.assert_called_once_with(f'https://api.github.com/repos/{prepare.MOWER_REPO}/releases/tags/{tag}')
+                    self.assertEqual(plan['bundled']['mower']['tag'], tag)
+                    self.assertEqual(plan['bundled']['mower']['asset']['name'], f'arknights-mower_{version}_android_arm64.zip')
+                else:
+                    plan = prepare.plan(publish=True) if channel == 'alpha' else prepare.plan(publish=True, mower_channel=channel)
+                    request.assert_not_called()
                 self.assertEqual(plan['channel'], channel)
                 self.assertEqual('-dev.' in plan['version'], channel == 'dev')
                 self.assertTrue(plan['publish'])
@@ -197,9 +218,44 @@ class OfficialMowerReleaseTests(unittest.TestCase):
                     with patch('mower_android.mower_package.inspect', return_value={**meta, 'revision':'b'*40}):
                         with self.assertRaisesRegex(ValueError, 'Nightly revision'):
                             prepare.apply()
-                mower['tag_name']='v4.2.0-alpha.1';mower['assets']=[]
+                mower['assets']=[]
+                if not dispatched: mower['tag_name']='v4.2.0-alpha.1'
                 with self.assertRaisesRegex(ValueError,'has not published'):
                     prepare.plan(publish=True, mower_channel=channel)
+
+    def test_dispatch_pins_the_requested_release_through_apply(self):
+        self.test_official_archive_is_preferred_and_applied_with_its_dependencies(format=2, dispatched=True)
+
+    def test_dispatch_requires_the_tagged_archive_even_for_the_bootstrap_release(self):
+        import prepare_distribution as prepare
+        baseline = json.loads((ROOT/'scripts/bundled-release.json').read_text())
+        tag = baseline['mower']['tag']
+        env = {'GITHUB_EVENT_NAME': 'repository_dispatch', 'MOWER_RELEASE_TAG': tag}
+        with (
+            patch.dict(os.environ, env),
+            patch('release_common.get_json', return_value={'tag_name': tag, 'assets': []}),
+            patch.object(prepare, 'releases', side_effect=AssertionError('unexpected release lookup')),
+            self.assertRaisesRegex(ValueError, 'has not published arknights-mower_'),
+        ):
+            prepare.plan(publish=True)
+
+    def test_dispatch_rejects_invalid_tags_and_unavailable_releases(self):
+        import prepare_distribution as prepare
+        tag = 'v4.1.6-alpha.17'
+        with patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'repository_dispatch'}), \
+             patch.object(prepare, 'nightly_release') as nightly, \
+             patch('release_common.get_json') as request:
+            for invalid in ('', 'main', '4.1.6', tag + '.ge88bb76f'):
+                with self.subTest(tag=invalid), patch.dict(os.environ, MOWER_RELEASE_TAG=invalid):
+                    with self.assertRaisesRegex(ValueError, 'Mower release tag'):
+                        prepare.plan(publish=True)
+            request.assert_not_called()
+            for release in ({'tag_name': tag, 'draft': True}, {'tag_name': 'v4.1.6-alpha.18'}):
+                with self.subTest(release=release), patch.dict(os.environ, MOWER_RELEASE_TAG=tag):
+                    request.return_value = release
+                    with self.assertRaisesRegex(ValueError, 'unavailable'):
+                        prepare.plan(publish=True)
+            nightly.assert_not_called()
 
     def test_default_release_bundles_published_alpha_with_a_regular_apk_version(self):
         self.test_official_archive_is_preferred_and_applied_with_its_dependencies(format=2, channel='alpha')

@@ -37,6 +37,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
+          MOWER_RELEASE_TAG: ${{ github.event.client_payload.tag }}
           PUBLISH: ${{ inputs.publish || false }}
           MOWER_CHANNEL: ${{ inputs.mower_channel || 'alpha' }}
         run: |
