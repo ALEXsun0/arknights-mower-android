@@ -67,6 +67,20 @@ def plan(publish=False, force=False, mower_channel='alpha'):
         previous_beta = max(beta_releases, key=lambda r: android_version_key(r['tag_name'])) if beta_releases else None
         previous = (json.loads(download(asset(previous_beta, 'android-release.json'),
                     ROOT/'artifacts/previous-beta-release.json', 1024**2).read_text()) if previous_beta else {})
+    old_bundled = previous.get('bundled', {})
+    expected_revision = None
+    if dispatched and any('-dev.' not in r['tag_name'] for r in android):
+        old_tag = old_bundled.get('mower', {}).get('tag', '')
+        # A Nightly identifies its base release followed by the source revision.
+        nightly = re.fullmatch(r'(v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)\.g([0-9a-f]{8})', old_tag)
+        old_version = version_key(nightly[1] if nightly else old_tag)
+        if old_version is None:
+            raise ValueError('Cannot determine the Mower version in the last regular APK')
+        target_version = version_key(mower_state['tag'])
+        if target_version < old_version:
+            raise ValueError(f"Mower {mower_state['tag']} is older than {old_tag} in the last regular APK")
+        if nightly and target_version == old_version:
+            expected_revision = nightly[2]
     maa_asset = asset(maa, f"MAAComponent-{maa['tag_name']}-android-arm64.tar.gz")
     bundled = {'mower':mower_state, 'maa':{'tag':maa['tag_name'], 'asset':maa_asset}}
     gradle = (ROOT/'android/app/build.gradle.kts').read_text()
@@ -83,7 +97,6 @@ def plan(publish=False, force=False, mower_channel='alpha'):
     if 'sha256' not in old_adapter: old_adapter = None
     adapter = adapter_metadata((ROOT/'runtime/mower_android/maa_adapter.py').read_bytes(), meta, old_adapter,
                                'v'+version, mower['tag_name'], maa['tag_name'])
-    old_bundled = previous.get('bundled', {})
     changed = any(old_bundled.get(k, {}).get('tag') != bundled[k]['tag'] for k in ('mower', 'maa'))
     changed |= adapter['sha256'] != previous.get('maa_python', {}).get('sha256')
     dependencies = None
@@ -91,6 +104,8 @@ def plan(publish=False, force=False, mower_channel='alpha'):
         package = download(mower_state['asset'], ROOT/'artifacts/upstream-mower.zip')
         with zipfile.ZipFile(package) as archive:
             manifest = json.loads(archive.read('mower-android.json'))
+            if expected_revision and not manifest.get('revision', '').startswith(expected_revision):
+                raise ValueError('Release does not match the Nightly revision in the last regular APK')
             # Dependencies now travel with Mower; they no longer require an APK update.
             dependencies = b'<mower-managed-runtime>' if manifest.get('format') == 2 else archive.read('mower/requirements.txt')
     host_sha = host_digest(ROOT, dependencies)
