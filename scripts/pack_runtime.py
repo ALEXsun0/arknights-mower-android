@@ -4,12 +4,20 @@ import contextlib
 import hashlib
 import json
 import lzma
-import shutil
 import posixpath
+import re
+import shutil
 import subprocess
 import tarfile
 import zipfile
 from pathlib import Path
+
+# Older Mower runtime images include the converter. Android uses MAA's NCNN models directly.
+CONVERTER = re.compile(
+    r"usr/local/(?:bin/pnnx$|lib/python\d+\.\d+/site-packages/"
+    r"(?:pnnx|pnnx-[0-9][^/]*\.dist-info)(?:/|$))"
+)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 if not (ROOT/'runtime/CHANGELOG.md').is_file() or not (ROOT/'runtime/CHANGELOG.md').stat().st_size:
@@ -21,7 +29,7 @@ parser.add_argument('--reuse-rootfs', action='store_true', help='Reuse the local
 args = parser.parse_args()
 official_runtime = ROOT / 'artifacts/upstream-python-runtime.zip.xz'
 if official_runtime.is_file():
-    # Reuse exactly the interpreter and dependencies shipped by the Mower release.
+    # Use the interpreter and runtime libraries shipped by the Mower release.
     base_zip = ROOT / 'artifacts/upstream-runtime.zip'
     with lzma.open(official_runtime, 'rb') as source, base_zip.open('wb') as dest:
         shutil.copyfileobj(source, dest, 1024*1024)
@@ -48,6 +56,8 @@ with contextlib.ExitStack() as stack:
                 continue
             if info.filename == 'mower' or info.filename.startswith(('mower/', 'mower-data/')):
                 raise ValueError('Upstream Python runtime must not contain host or application files')
+            if CONVERTER.match(info.filename):
+                continue
             with base.open(info) as source, zip.open(info, 'w') as dest:
                 shutil.copyfileobj(source, dest, 1024*1024)
     else:
@@ -57,6 +67,8 @@ with contextlib.ExitStack() as stack:
             if not name or name in ('etc/hosts', 'etc/resolv.conf') or name.startswith(('dev/', 'proc/', 'sys/', 'usr/share/man/')):
                 continue
             if any(part in ('__pycache__', 'tests', 'test', '.pytest_cache') for part in Path(name).parts) or name.endswith(('.pyc', '.pyo')):
+                continue
+            if CONVERTER.match(name):
                 continue
             if name.startswith('usr/local/include/') or name.endswith('/ddddocr/common.onnx'):
                 continue
@@ -83,6 +95,7 @@ with contextlib.ExitStack() as stack:
             if file.is_file() and not any(part in ('__pycache__', '.pytest_cache', 'tests') for part in file.parts):
                 zip.write(file, 'mower/' + file.relative_to(runtime).as_posix())
     zip.writestr('mower/arknights_mower/utils/git_revision', json.loads((ROOT / 'UPSTREAM.json').read_text())['mower']['commit'])
+    links = {name: target for name, target in links.items() if not CONVERTER.match(name)}
     zip.writestr('.symlinks.json', json.dumps(links))
 # Publish atomically: an interrupted compressor must not replace a usable asset.
 compressed = output.with_suffix(output.suffix + '.tmp')
