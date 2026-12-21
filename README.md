@@ -68,11 +68,9 @@ WebUI 保留 Mower 的官方 GitHub 稳定版／公测版更新入口，安卓�
 
 ### GitHub Actions
 
-APK 只响应 Mower 主仓主动发送的 `mower-release` 通知或手动触发；仓库不定时检查 Mower/MAA 发行，不响应 MAA 通知或分支推送。Mower 通知默认内置 alpha 分支最新已发布的 Android Nightly 和 MAA 公测渠道组件，无组件变化时不重复发布。每次被触发时固定本次内置组件版本，Release 正文列出实际内置版本。
+Android APK 工作流收到 Mower 主仓的 `mower-release` 通知后，使用通知标签对应的 Android 完整更新包和 MAA 公测渠道组件构建 APK。组件没有变化时跳过发布。工作流也支持手动触发，详见[Android 独立发行](docs/release-ci.md)。
 
-手动普通构建：打开 [Actions → Android APK](https://github.com/ALEXsun0/arknights-mower-android/actions/workflows/android-apk.yml)，点击 **Run workflow**，选择 `main`，保留默认的 `mower_channel=alpha`，或选择 `beta` 内置有发行标签的公测核心；`publish=false` 仅构建，`publish=true` 同时发布。
-
-手动开发版发布：将 `mower_channel` 设为 `dev`、`publish` 设为 `true`。流水线固定读取 MowerRelease 的 `dev` 索引所指向的已发布 Nightly Android 完整运行包，MAA 沿用最新公测渠道；缺包或校验失败时终止。开发版使用 `v版本-dev.版本代码` 标签，发布为 Pre-release，不替换 Latest；Mower 主仓通知使用 `alpha`。开发版沿用固定签名，可从 Release 下载 APK 并通过系统覆盖安装。每次手动发布分配递增 versionCode，普通版本后续发布也继续递增。
+手动构建时，打开 [Android APK](https://github.com/ALEXsun0/arknights-mower-android/actions/workflows/android-apk.yml)，点击 **Run workflow** 并选择分支。默认的 `alpha` 在普通版 APK 中内置最新 Nightly。选择 `beta` 可内置主仓最新公测或正式发行，选择 `dev` 可构建开发版 APK。`publish=false` 仅构建，`publish=true` 同时发布。开发版标为 Pre-release，保留普通版的 Latest 标记。
 
 每期 [Release](https://github.com/ALEXsun0/arknights-mower-android/releases) 同时提供四个配套附件：
 

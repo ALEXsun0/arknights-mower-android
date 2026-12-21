@@ -1,8 +1,16 @@
 # Android 独立发行
 
-默认分支 main 是 Mower 主仓通知发行的宿主源码来源。手动构建使用 Run workflow 选定的分支；普通版和开发版默认使用 MowerRelease 开发版索引指向的最新 alpha Android 完整运行包，并核对包内提交与标签。手动选择 `beta` 可使用主仓已公开的正式／公测发行。MAA 使用官方已公开的正式／公测组件。
+Mower 主仓发布后发送 `mower-release` 通知。Android APK 工作流从默认分支 `main` 检出宿主源码，读取 `client_payload.tag`，只从 [Mower 主仓 Release](https://github.com/ArkMowers/arknights-mower/releases) 下载该标签对应的 Android ARM64 完整更新包。标签须为 `vX.Y.Z` 或 `vX.Y.Z-alpha.N`。标签缺失、格式错误、发行尚未公开、返回标签不符、缺包或摘要校验失败时，工作流停止，不会改用 Nightly 或其他版本。发行清单的 `channel` 为 `beta`，实际标签记录在 `bundled.mower.tag`。
 
-工作流只接受 Mower 主仓主动发送的 `repository_dispatch`（`mower-release`）和手动 `workflow_dispatch`。没有定时轮询、MAA 通知或分支推送入口。Mower 新版必须已有 Android 完整更新 ZIP，MAA 必须已有官方 Android ARM64 包和 GitHub 摘要。附件尚未就绪时终止；需要重新通知或手动重试。普通版以此前普通发行判断组件变更，开发版发布不会触发普通版重复发布。
+手动运行 [Android APK](../.github/workflows/android-apk.yml) 时，所选分支提供宿主源码。`mower_channel` 决定内置的 Mower 版本和 APK 发行类型。
+
+| 手动选择 | 内置 Mower | 发布方式 |
+| --- | --- | --- |
+| `alpha`（默认） | MowerRelease 的 `dev` 索引指定的 Nightly | 普通版 |
+| `beta` | 按发布时间选择主仓最新的正式版或公测版 | 普通版 |
+| `dev` | 与 `alpha` 相同，校验包内提交与 Nightly 标签 | 开发版 |
+
+工作流只接受主仓通知和手动触发。MAA 使用官方公测渠道最新的 Android ARM64 组件。自动发布将内置的 Mower、MAA 和 Python 兼容接口与上一个普通版比较，三者都未变化时跳过发布。需要重试指定版本时，确认附件可用后重新发送相同标签的通知。手动选择 `beta` 时先核对最新发行是否为目标版本。
 
 收到有效触发且需要构建时，依次构建 ARM64 Python 运行环境、校验 Python 兼容接口、组装并校验沿用原签名的 Release APK。APK、Python 兼容 ZIP、发行元数据上传完毕后才公开 Release。只刷新内置组件时保留宿主更新标识，避免要求现有用户更新 APK。
 
@@ -12,4 +20,4 @@ Android 宿主回归测试由 [Android host tests](../.github/workflows/android-
 
 Mower 主仓库只发布 Android 热更新 ZIP，正文链接到本仓库 Releases，不再转存 APK / Python 包。Mower 主仓主动通知需要有目标 Android 仓库权限的 `ANDROID_RELEASE_TOKEN`；缺少该 Secret 时使用 Android 手动入口。验证时运行 Android APK 的 workflow_dispatch 并保持 publish=false；不会公开新版本。
 
-手动发布开发版时选择 `mower_channel=dev`、`publish=true`；`publish=false` 仅验证构建。开发版标记为 Pre-release、保留 Latest，沿用固定签名。普通版和开发版共享递增 versionCode。
+手动发布开发版时选择 `mower_channel=dev`、`publish=true`；`publish=false` 仅验证构建。开发版使用 `v版本-dev.版本代码` 标签，标记为 Pre-release，保留普通版的 Latest 标记并沿用固定签名。普通版和开发版共享递增 versionCode。
