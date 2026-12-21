@@ -81,6 +81,7 @@ class AndroidMaaCore {
             .put("component_hash", loaded ?: "")
         val core = core()
         if (method == "maa_prepare") {
+            check(!running()) { "MAA 正在运行，请先停止当前任务再重新连接" }
             if (instance == null) instance = core.AsstCreateEx(callback, null) ?: error("MAA 实例创建失败")
             check(core.AsstSetInstanceOption(instance, 2, "Android"))
             val settings = JSONObject().put("library_path", p.getString("bridge_library"))

@@ -1,10 +1,19 @@
 package com.aliothmoon.maameow.mower
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.os.PowerManager
+import android.view.Display
 import com.aliothmoon.maameow.domain.service.GameFpsAdvisor
 import com.aliothmoon.maameow.manager.RemoteServiceManager
 import org.json.JSONObject
+
+internal fun screenStateLabel(state: Int, interactive: Boolean): String = when (state) {
+    Display.STATE_ON, Display.STATE_ON_SUSPEND, Display.STATE_VR -> "on"
+    Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND -> "doze"
+    Display.STATE_OFF -> "off"
+    else -> if (interactive) "on" else "off"
+}
 
 /** Observes Mower's own working/sleeping state; it never creates a second task queue. */
 class MowerRuntimeMonitor(
@@ -45,7 +54,9 @@ class MowerRuntimeMonitor(
                 .onFailure { android.util.Log.w("Mower", "主屏防变暗失败", it) }
         }
         if (game != null) {
-            val observation = "screen_on=${context.getSystemService(PowerManager::class.java).isInteractive}" +
+            val primary = context.getSystemService(DisplayManager::class.java)
+                .getDisplay(Display.DEFAULT_DISPLAY)?.state ?: Display.STATE_UNKNOWN
+            val observation = "screen_on=$screenOn primary=${screenStateLabel(primary, screenOn)}" +
                 " display=${game.optInt("display_id", -1)} state=${game.optInt("display_state", 0)}" +
                 " valid=${game.optBoolean("display_valid")} alive=${game.optBoolean("alive")}" +
                 " on_display=${game.optBoolean("on_display")}"

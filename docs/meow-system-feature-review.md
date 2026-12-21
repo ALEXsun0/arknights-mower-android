@@ -15,6 +15,15 @@
 
 Mower 保留固定 1920×1080 分辨率、现有 AIDL 事务编号以及本地服务同步清理的处理。FPS 监控已有同步保护；定时唤醒未使用上游会影响勿扰模式的系统闹钟调用。Android 17 最近任务列表调整依赖 Meow 的任务对象控制路径，本次未移植。任务调度、更新器和原生进程死亡记录功能不在本次范围内。构建和离线测试不能代替 ROM 上的预览、熄屏及 Root/Shizuku 验证。
 
+## MAA-Meow v0.30.2 适配
+
+[MAA-Meow v0.30.2](https://github.com/Aliothmoon/MAA-Meow/tree/6bca55e6da4e54b6fe56a49b12a1f52fba1523d2) 的对应提交见 [UPSTREAM.json](../UPSTREAM.json) 中的 `android_host_0_30_2`。
+
+- MAA 启动前再次检查服务和手动操作状态。唤醒或静音设置期间若服务开始停止、用户接管游戏或手机正在解锁，Mower 取消启动，仅在核心空闲时清理已追加的任务。
+- MAA 运行时可以复用原有连接，切换游戏或重新连接需等当前任务停止。Mower 继续使用同步连接和原有的进程回调。
+- ARM64 设备按行批量转换截图像素。输出仍为紧密排列的 BGR 数据，预览和取帧接口保持不变。
+- 后台显示日志增加 `primary`，表示 Android 报告的主屏状态。主屏状态未知时根据系统交互状态推断。`screen_on` 仍表示系统能否交互，`display` 和 `state` 分别表示后台显示器编号和状态。
+
 ## MAA-Meow v0.30.1 适配
 
 [MAA-Meow v0.30.1 源码](https://github.com/Aliothmoon/MAA-Meow/tree/a1491e1571498748b9858b9e9f514c96898d2a8a)提供触控、虚拟显示、截图和预览实现。对应提交及适配范围见 [UPSTREAM.json](../UPSTREAM.json) 的 `android_host_0_30_1`。Mower 保留 1080p 画面、原生控制库接口和 Python 调度。

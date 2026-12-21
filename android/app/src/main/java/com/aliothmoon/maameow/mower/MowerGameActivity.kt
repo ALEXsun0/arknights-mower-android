@@ -66,11 +66,9 @@ class MowerGameActivity : Activity(), SurfaceHolder.Callback {
             manualButton.isEnabled = false
             scope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
-                        NativeRuntimeClient.stopTasks()
-                        RemoteServiceManager.getInstanceOrNull()?.maaRpc("{\"method\":\"maa_stop\"}")
-                    }
-                    manual = true; MowerService.manual = true; manualButton.text = "结束手动操作"; updateStatus()
+                    val engine = MowerService.engine ?: error("后台服务未启动")
+                    engine.takeManualControl()
+                    manual = true; manualButton.text = "结束手动操作"; updateStatus()
                 } catch (e: Exception) { status.text = e.message }
                 finally { manualButton.isEnabled = true }
             }

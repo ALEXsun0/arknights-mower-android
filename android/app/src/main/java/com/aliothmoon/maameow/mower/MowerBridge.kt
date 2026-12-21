@@ -7,7 +7,9 @@ import android.util.Base64
 import android.view.Display
 import com.aliothmoon.maameow.RemoteService
 import com.aliothmoon.maameow.manager.RemoteServiceManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataInputStream
@@ -15,6 +17,7 @@ import java.io.DataOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /** Private, authenticated, single-writer bridge to the embedded engine. */
@@ -27,6 +30,7 @@ class MowerBridge(private val context: Context, private val token: String,
     private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     val port: Int get() = listener.localPort
     @Volatile private var closed = false
+    private val takingControl = AtomicBoolean()
     private val settings = AndroidSystemSettings(context)
     private val audioRecovery = GameAudioRecovery(context)
     private var prepared = false
@@ -136,6 +140,23 @@ class MowerBridge(private val context: Context, private val token: String,
         }
     }
 
+    internal suspend fun takeManualControl(stopTasks: () -> Unit = NativeRuntimeClient::stopTasks) {
+        check(!MowerService.manual && takingControl.compareAndSet(false, true)) { "游戏正在手动接管" }
+        try {
+            withContext(Dispatchers.IO) {
+                check(!MowerService.stopping && MowerService.engine === this@MowerBridge) { "后台服务已切换或正在停止" }
+                // Python 停止过程中可能调用桥接服务，不能持有 dispatch 的锁。
+                stopTasks()
+                // 和最后一次启动检查及 Binder 调用串行，确保已经放行的启动先完成。
+                check(dispatch("maa_stop", JSONObject()) == true) { "MAA 任务尚未停止，请稍后重试" }
+            }
+            check(!closed && !MowerService.stopping && MowerService.engine === this) { "后台服务已切换或正在停止" }
+            MowerService.manual = true
+        } finally {
+            takingControl.set(false)
+        }
+    }
+
     fun openGame() {
         dispatch("prepare", JSONObject())
         dispatch("launch", JSONObject().put("task", false))
@@ -212,6 +233,9 @@ class MowerBridge(private val context: Context, private val token: String,
         val current = connectService()
         val hash = componentHash()
         val coreState = JSONObject(current.maaRpc("{\"method\":\"maa_status\"}")).getJSONObject("result")
+        if (requested != packageName || !prepared || current.asBinder() != serviceBinder) {
+            check(!coreState.getBoolean("running")) { "MAA 正在运行，请先停止当前任务再重新连接" }
+        }
         val loaded = coreState.optString("component_hash", "")
         if (loaded.isNotEmpty() && loaded != hash) {
             check(reloadCore(hash).getBoolean("activated")) { "MAA 核心等待空闲切换，请结束当前任务或手动操作后重新连接" }
@@ -380,6 +404,16 @@ class MowerBridge(private val context: Context, private val token: String,
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
+    private fun checkMaaStart() {
+        if (!MowerService.stopping && !takingControl.get() && !MowerService.manual && !MowerService.unlocking) return
+        // 仅清理原进程中尚未启动的队列，核心在同一临界区核对空闲状态。
+        runCatching {
+            val response = JSONObject(ensurePrepared().maaRpc("{\"method\":\"maa_reset\"}"))
+            check(response.getBoolean("ok")) { response.optString("error") }
+        }.onFailure { android.util.Log.w("Mower", "清理未启动的 MAA 任务失败", it) }
+        error(if (MowerService.stopping) "Mower 服务正在停止" else "游戏画面正在手动操作，请先返回 WebUI")
+    }
+
     @Synchronized private fun dispatch(method: String, p: JSONObject): Any {
         check(!closed) { "Mower 服务正在停止" }
         if (method == "task_screen_begin" || method == "task_screen_end") {
@@ -387,7 +421,8 @@ class MowerBridge(private val context: Context, private val token: String,
             if (method == "task_screen_begin") monitor.beginRun() else monitor.endRun()
             return true
         }
-        if (method in setOf("tap", "swipe", "motion_events", "key", "text", "maa_start")) check(!MowerService.manual && !MowerService.unlocking) { "游戏画面正在手动操作，请先返回 WebUI" }
+        if (method == "maa_start") checkMaaStart()
+        if (method in setOf("tap", "swipe", "motion_events", "key", "text")) check(!MowerService.manual && !MowerService.unlocking) { "游戏画面正在手动操作，请先返回 WebUI" }
         if (method == "maa_start" || (method == "launch" && p.optBoolean("task", true)) ||
             (method == "screenshot" && p.optBoolean("require_game"))) {
             MowerService.monitor?.beforeTaskAction()
@@ -450,7 +485,9 @@ class MowerBridge(private val context: Context, private val token: String,
                 if (settings.enabled("wake_on_launch")) wake(ensurePrepared(), settings.enabled("dismiss_keyguard"))
                 applyAudio(ensurePrepared())
             }
-            val response = JSONObject(ensurePrepared().maaRpc(JSONObject().put("method", method).put("params", p).toString()))
+            val service = ensurePrepared()
+            if (method == "maa_start") checkMaaStart()
+            val response = JSONObject(service.maaRpc(JSONObject().put("method", method).put("params", p).toString()))
             check(response.getBoolean("ok")) { response.optString("error") }
             return response.get("result")
         }

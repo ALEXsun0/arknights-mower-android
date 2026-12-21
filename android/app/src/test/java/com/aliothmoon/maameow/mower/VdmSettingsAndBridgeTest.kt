@@ -66,7 +66,7 @@ class VdmSettingsAndBridgeTest {
             arrayOf(RemoteService::class.java)) { _, method, args ->
             when (method.name) {
                 "asBinder" -> binder
-                "maaRpc" -> "{\"ok\":true,\"result\":{\"component_hash\":\"\"}}"
+                "maaRpc" -> "{\"ok\":true,\"result\":{\"component_hash\":\"\",\"running\":false}}"
                 "systemRpc" -> {
                     check(JSONObject(args!![0] as String).getString("action") == "display_status")
                     displayProbes.incrementAndGet()

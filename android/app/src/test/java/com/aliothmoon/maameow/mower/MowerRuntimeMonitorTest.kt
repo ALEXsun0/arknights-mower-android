@@ -2,6 +2,7 @@ package com.aliothmoon.maameow.mower
 
 import android.app.Application
 import android.os.PowerManager
+import android.view.Display
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -25,6 +26,13 @@ class MowerRuntimeMonitorTest {
     private var sleeps = 0
     private var manualScreenOff = false
     private var detached = true
+
+    @Test fun primaryDisplayStateTakesPriorityOverSystemInteractionInLogs() {
+        assertEquals("off", screenStateLabel(Display.STATE_OFF, true))
+        assertEquals("doze", screenStateLabel(Display.STATE_DOZE_SUSPEND, true))
+        assertEquals("on", screenStateLabel(Display.STATE_ON, false))
+        assertEquals("on", screenStateLabel(Display.STATE_UNKNOWN, true))
+    }
 
     @Before fun prepare() {
         context.getSharedPreferences("android-system", 0).edit().clear()
