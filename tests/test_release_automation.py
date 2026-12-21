@@ -244,7 +244,7 @@ class OfficialMowerReleaseTests(unittest.TestCase):
             root = Path(temp)
             archive = root/'mower.zip'
             with zipfile.ZipFile(archive, 'w') as z:
-                z.writestr('mower-android.json', '{"format":2}')
+                z.writestr('mower-android.json', json.dumps({'format': 2, 'revision': 'a' * 40}))
             def download(item, target, *args):
                 if item['name'] == 'android-release.json':
                     return root/target.name
@@ -278,6 +278,12 @@ class OfficialMowerReleaseTests(unittest.TestCase):
                 current['maa_python'] = planned['adapter']
                 latest.write_text(json.dumps(current))
                 self.assertFalse(prepare.plan(publish=True)['publish'])
+
+                latest.write_text(json.dumps(descriptor('0.2.28', tag + '.gbbbbbbbb', 48)))
+                with self.assertRaisesRegex(ValueError, 'Nightly revision'):
+                    prepare.plan(publish=True)
+                latest.write_text(json.dumps(descriptor('0.2.28', tag + '.gaaaaaaaa', 48)))
+                self.assertTrue(prepare.plan(publish=True)['publish'])
 
                 android.append(dev)
                 latest.write_text(json.dumps(descriptor('0.2.29-dev.49', 'v4.1.6-alpha.16.g12345678', 49)))
