@@ -686,6 +686,35 @@ class RestartPreparationTests(unittest.TestCase):
         attribute = patch.object(utils, 'config', config, create=True)
         attribute.start(); self.addCleanup(attribute.stop)
 
+    def test_restart_selects_update_stop_keyword_without_retrying(self):
+        def legacy(*, preserve_scheduled_start=False):
+            return preserve_scheduled_start
+
+        def modern(*, for_update=False, force_restart=False):
+            return for_update and not force_restart
+
+        for helper in (legacy, modern):
+            with self.subTest(helper=helper.__name__):
+                server = Mock(scheduled_start_at='pending', mower_thread=None)
+                server.maa_maintenance_lock = threading.RLock()
+                server._job_running.return_value = server.resource_update.running.return_value = False
+                server._stop_mower = helper
+
+                # The save_state decorator forwards keywords and hides the stop signature.
+                def stop(*, user_requested, **kwargs):
+                    self.assertFalse(user_requested)
+                    return str(helper(**kwargs)).lower()
+
+                server.stop.__wrapped__ = Mock(side_effect=stop)
+                with patch.dict(sys.modules, {'server': server}):
+                    self.assertFalse(app_update.prepare_restart())
+                    server.stop.__wrapped__.assert_called_once()
+                    server.stop.__wrapped__.reset_mock(side_effect=True)
+                    server.stop.__wrapped__.side_effect = TypeError('save failed')
+                    with self.assertRaisesRegex(TypeError, 'save failed'):
+                        app_update.prepare_restart()
+                    server.stop.__wrapped__.assert_called_once()
+
     def test_running_tasks_are_saved_before_restart_and_save_failure_aborts_it(self):
         import threading
         from arknights_mower.utils import config

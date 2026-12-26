@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 import zipfile
+from inspect import signature
 from pathlib import Path
 
 import requests
@@ -216,7 +217,14 @@ def prepare_restart():
         config.stop_maa.set()
         # Preserve the timer until the native host accepts the service restart.
         if supports_handoff:
-            stopped = server.stop.__wrapped__(user_requested=False, preserve_scheduled_start=True)
+            # The save_state wrapper hides stop's keywords. Probe the underlying
+            # helper before stopping so a task is never stopped twice on TypeError.
+            stop = server.stop.__wrapped__
+            helper = getattr(server, '_stop_mower', stop)
+            if 'for_update' in signature(helper).parameters:
+                stopped = stop(user_requested=False, for_update=True)
+            else:
+                stopped = stop(user_requested=False, preserve_scheduled_start=True)
         else:
             stopped = server.stop.__wrapped__()
         if stopped != 'true':
@@ -477,7 +485,7 @@ def check(channel):
                  channel == 'dev' and version_key(target_version) == version_key(current_version)
                  and target_version != current_version)
     if available:
-        ota = choose_ota_asset(release['tag_name'], current, asset['size'], release=index)
+        ota = choose_ota_asset(release['tag_name'], current_version, asset['size'], release=index)
         if ota: _plans[ident]['ota'] = ota
     _last_check = {'ok': True, 'check_id': ident, 'channel': channel, 'checked_at': time.time(),
         'version': release['tag_name'], 'available': available,
@@ -528,15 +536,16 @@ def inspect_upload(upload):
                         raise ValueError('OTA 清单过大')
                     meta = json.loads(archive.read('ota.json'))
                 from arknights_mower import __version__
+                current_version = __version__.split('+', 1)[0].removeprefix('v')
                 active = mower_package.state()
                 base_id = active.get('id')
                 if (not isinstance(meta, dict) or meta.get('kind') != 'mower-ota' or
                         meta.get('format') not in (1, 2) or meta.get('platform') != 'android' or
                         meta.get('arch') != 'arm64' or not isinstance(meta.get('to'), str) or
                         not VERSION_RE.fullmatch(meta['to']) or
-                        meta.get('from') != __version__.split('+', 1)[0].removeprefix('v') or
+                        meta.get('from') != current_version or
                         not mower_package.valid_id(base_id) or active.get('pending') or
-                        active.get('version') != __version__ or
+                        active.get('version') != current_version or
                         not (mower_package.folder()/base_id/'mower-android.json').is_file()):
                     raise ValueError('OTA 差异包起点、平台或当前 Mower 安装不匹配')
                 downgrade = version_key(meta['to']) < version_key(__version__)
