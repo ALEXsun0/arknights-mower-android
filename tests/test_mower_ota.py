@@ -130,6 +130,10 @@ class MowerOtaTests(unittest.TestCase):
               patch.object(app_update.requests, 'get', return_value=response)):
             selected = app_update.choose_ota_asset('v4.1.6-alpha.8', '4.1.6-alpha.7', 200)
             self.assertEqual(selected['base_id'], ident)
+            for field, invalid in (('size', True), ('digest', 42), ('url', 42)):
+                with self.subTest(field=field), patch.dict(release['assets'][0], {field: invalid}):
+                    self.assertIsNone(app_update.choose_ota_asset(
+                        'v4.1.6-alpha.8', '4.1.6-alpha.7', 200, release))
         with patch.object(app_update.mower_package, 'state', return_value={}):
             self.assertIsNone(app_update.choose_ota_asset('v4.1.6-alpha.8',
                                                            '4.1.6-alpha.7', 200))
@@ -171,7 +175,7 @@ class MowerOtaTests(unittest.TestCase):
             app_update.submit(check_id)
 
         self.assertEqual(downloaded, ['Mower OTA', 'Mower'])
-        install.assert_called_once_with(self.root / 'full.zip')
+        install.assert_called_once_with(self.root / 'full.zip', expected_version='v4.1.6-alpha.8')
         self.assertEqual(app_update.status()['status'], 'succeeded')
         self.assertFalse((self.root / 'ota.zip').exists())
         self.assertFalse((self.root / 'full.zip').exists())
@@ -355,6 +359,26 @@ class MowerOtaTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'OTA 差异包起点'):
                     app_update.inspect_upload(upload)
                 self.assertFalse(list(self.root.glob('*.package')))
+
+    def test_manual_ota_requires_a_canonical_target_version(self):
+        import arknights_mower
+        ident = 'b' * 64
+        (self.root / ident).mkdir()
+        (self.root / ident / 'mower-android.json').write_text('{}')
+        active = {'id': ident, 'version': '4.1.6-alpha.7'}
+        with (patch.object(arknights_mower, '__version__', active['version'] + '+abcdef0'),
+              patch.object(app_update, 'folder', return_value=self.root),
+              patch.object(mower_package, 'folder', return_value=self.root),
+              patch.object(mower_package, 'state', return_value=active)):
+            for target in ('v4.1.6-alpha.8', '4.1.6-alpha.8+extra', '4.1.6-alpha.8.g1234'):
+                payload = io.BytesIO()
+                with zipfile.ZipFile(payload, 'w') as archive:
+                    archive.writestr('ota.json', json.dumps({
+                        'kind': 'mower-ota', 'format': 1, 'platform': 'android', 'arch': 'arm64',
+                        'from': active['version'], 'to': target}))
+                payload.seek(0)
+                with self.subTest(target=target), self.assertRaises(ValueError):
+                    app_update.inspect_upload(FileStorage(stream=payload, filename='ota.zip'))
 
     def test_manual_ota_reconstructs_offline(self):
         import arknights_mower
