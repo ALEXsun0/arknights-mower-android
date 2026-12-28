@@ -152,6 +152,54 @@ class MowerPackageTests(unittest.TestCase):
         self.assertEqual(app_update.status()['status'],'succeeded')
         self.assertEqual(mower_package.state()['version'],'4.2.0')
 
+    def test_manual_ota_cannot_stage_a_different_version_than_previewed(self):
+        from werkzeug.datastructures import FileStorage
+        import arknights_mower
+
+        active = {'id': 'b'*64, 'version': '4.3.0'}
+        mower_package.save(active)
+        base = mower_package.folder() / active['id']
+        base.mkdir()
+        (base / 'mower-android.json').write_text(json.dumps(active))
+        # The legacy delta advertises 4.4.0 but reconstructs a valid 4.2.0 package.
+        with zipfile.ZipFile(self.pack_runtime()) as package:
+            files = {name: package.read(name) for name in package.namelist()}
+        manifest = {'kind': 'mower-ota', 'format': 1, 'platform': 'android', 'arch': 'arm64',
+                    'from': active['version'], 'to': '4.4.0', 'changed': list(files),
+                    'files': {name: {'type': 'file', 'mode': 0o644,
+                                     'sha256': hashlib.sha256(data).hexdigest()}
+                              for name, data in files.items()}}
+        delta = io.BytesIO()
+        with zipfile.ZipFile(delta, 'w') as archive:
+            archive.writestr('ota.json', json.dumps(manifest))
+            for name, data in files.items():
+                archive.writestr('payload/' + name, data)
+        delta.seek(0)
+        with (patch.object(arknights_mower, '__version__', '4.3.0+abcdef0'),
+              patch.dict(os.environ, MOWER_APK_CODE='49', MOWER_SERVICE_RESTART='1')):
+            preview = app_update.inspect_upload(FileStorage(stream=delta, filename='ota.zip'))
+            self.assertEqual(preview['version'], 'v4.4.0')
+            self.assertFalse(preview['downgrade'])
+            app_update.submit(preview['check_id'])
+            self.wait_update()
+        self.assertEqual(mower_package.state(), active)
+        self.assertIn('目标版本', app_update.status()['message'])
+        self.prepare_restart.assert_not_called()
+        self.assertFalse(list(app_update.folder().glob('*.zip')))
+
+    def test_full_package_fallback_must_match_the_selected_release(self):
+        package = self.pack()
+        digest = 'sha256:' + hashlib.sha256(package.read_bytes()).hexdigest()
+        app_update._plans['fallback'] = {
+            'version': 'v4.3.0', 'asset': {'digest': digest},
+            'ota': {'base_id': 'b'*64, 'from_version': '4.1.0'},
+        }
+        with patch.object(app_update, 'download_asset', return_value=package):
+            app_update.submit('fallback')
+            self.wait_update()
+        self.assertEqual(mower_package.state(), {})
+        self.assertIn('目标版本', app_update.status()['message'])
+
     def test_shared_update_selects_upstream_mower_zip_not_apk(self):
         asset={'name':'arknights-mower_4.2.0_android_arm64.zip','digest':'sha256:'+'a'*64,'size':10,
                'browser_download_url':'https://github.com/ArkMowers/arknights-mower/releases/download/v4.2.0/arknights-mower_4.2.0_android_arm64.zip'}
@@ -685,6 +733,35 @@ class RestartPreparationTests(unittest.TestCase):
         modules.start(); self.addCleanup(modules.stop)
         attribute = patch.object(utils, 'config', config, create=True)
         attribute.start(); self.addCleanup(attribute.stop)
+
+    def test_restart_selects_update_stop_keyword_without_retrying(self):
+        def legacy(*, preserve_scheduled_start=False):
+            return preserve_scheduled_start
+
+        def modern(*, for_update=False, force_restart=False):
+            return for_update and not force_restart
+
+        for helper in (legacy, modern):
+            with self.subTest(helper=helper.__name__):
+                server = Mock(scheduled_start_at='pending', mower_thread=None)
+                server.maa_maintenance_lock = threading.RLock()
+                server._job_running.return_value = server.resource_update.running.return_value = False
+                server._stop_mower = helper
+
+                # The save_state decorator forwards keywords and hides the stop signature.
+                def stop(*, user_requested, **kwargs):
+                    self.assertFalse(user_requested)
+                    return str(helper(**kwargs)).lower()
+
+                server.stop.__wrapped__ = Mock(side_effect=stop)
+                with patch.dict(sys.modules, {'server': server}):
+                    self.assertFalse(app_update.prepare_restart())
+                    server.stop.__wrapped__.assert_called_once()
+                    server.stop.__wrapped__.reset_mock(side_effect=True)
+                    server.stop.__wrapped__.side_effect = TypeError('save failed')
+                    with self.assertRaisesRegex(TypeError, 'save failed'):
+                        app_update.prepare_restart()
+                    server.stop.__wrapped__.assert_called_once()
 
     def test_running_tasks_are_saved_before_restart_and_save_failure_aborts_it(self):
         import threading

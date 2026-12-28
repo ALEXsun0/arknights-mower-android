@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 import zipfile
+from inspect import signature
 from pathlib import Path
 
 import requests
@@ -216,7 +217,14 @@ def prepare_restart():
         config.stop_maa.set()
         # Preserve the timer until the native host accepts the service restart.
         if supports_handoff:
-            stopped = server.stop.__wrapped__(user_requested=False, preserve_scheduled_start=True)
+            # The save_state wrapper hides stop's keywords. Probe the underlying
+            # helper before stopping so a task is never stopped twice on TypeError.
+            stop = server.stop.__wrapped__
+            helper = getattr(server, '_stop_mower', stop)
+            if 'for_update' in signature(helper).parameters:
+                stopped = stop(user_requested=False, for_update=True)
+            else:
+                stopped = stop(user_requested=False, preserve_scheduled_start=True)
         else:
             stopped = server.stop.__wrapped__()
         if stopped != 'true':
@@ -412,12 +420,16 @@ def choose_ota_asset(target, current, full_size, release=None):
     if not isinstance(release, dict) or release.get('draft') or (release.get('version') or release.get('tag_name')) != target:
         return None
     asset = next((item for item in release.get('ota_assets', release.get('assets', [])) if item.get('name') == name), None)
-    if (not asset or not re.fullmatch(r'sha256:[a-f0-9]{64}', asset.get('digest') or '') or
-            not isinstance(asset.get('size'), int) or not 0 < asset['size'] < full_size or
-            not (asset.get('url') or asset.get('browser_download_url') or '').startswith(
+    if not asset:
+        return None
+    url = asset.get('url') or asset.get('browser_download_url')
+    digest = asset.get('digest')
+    if (not isinstance(digest, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', digest) or
+            type(asset.get('size')) is not int or not 0 < asset['size'] < full_size or
+            not isinstance(url, str) or not url.startswith(
                 f'https://github.com/{OTA_REPO}/releases/download/{target}/')):
         return None
-    return {'asset': {**asset, 'browser_download_url': asset.get('url') or asset.get('browser_download_url')},
+    return {'asset': {**asset, 'browser_download_url': url},
             'base_id': base_id, 'from_version': current}
 
 
@@ -477,7 +489,7 @@ def check(channel):
                  channel == 'dev' and version_key(target_version) == version_key(current_version)
                  and target_version != current_version)
     if available:
-        ota = choose_ota_asset(release['tag_name'], current, asset['size'], release=index)
+        ota = choose_ota_asset(release['tag_name'], current_version, asset['size'], release=index)
         if ota: _plans[ident]['ota'] = ota
     _last_check = {'ok': True, 'check_id': ident, 'channel': channel, 'checked_at': time.time(),
         'version': release['tag_name'], 'available': available,
@@ -528,15 +540,15 @@ def inspect_upload(upload):
                         raise ValueError('OTA 清单过大')
                     meta = json.loads(archive.read('ota.json'))
                 from arknights_mower import __version__
+                current_version = __version__.split('+', 1)[0].removeprefix('v')
                 active = mower_package.state()
                 base_id = active.get('id')
                 if (not isinstance(meta, dict) or meta.get('kind') != 'mower-ota' or
                         meta.get('format') not in (1, 2) or meta.get('platform') != 'android' or
-                        meta.get('arch') != 'arm64' or not isinstance(meta.get('to'), str) or
-                        not VERSION_RE.fullmatch(meta['to']) or
-                        meta.get('from') != __version__.split('+', 1)[0].removeprefix('v') or
+                        meta.get('arch') != 'arm64' or not mower_package.valid_version(meta.get('to')) or
+                        meta.get('from') != current_version or
                         not mower_package.valid_id(base_id) or active.get('pending') or
-                        active.get('version') != __version__ or
+                        active.get('version') != current_version or
                         not (mower_package.folder()/base_id/'mower-android.json').is_file()):
                     raise ValueError('OTA 差异包起点、平台或当前 Mower 安装不匹配')
                 downgrade = version_key(meta['to']) < version_key(__version__)
@@ -590,7 +602,7 @@ def submit(check_id, background=False, force=False, confirm_downgrade=False):
                 mower_ota.reconstruct(path, mower_package.folder()/plan['base_id'],
                                       reconstructed, from_version=plan['from_version'],
                                       to_version=plan['version'])
-                result = mower_package.install(reconstructed)
+                result = mower_package.install(reconstructed, expected_version=plan['version'])
             if 'asset' in plan:
                 if 'ota' in plan:
                     try:
@@ -603,7 +615,7 @@ def submit(check_id, background=False, force=False, confirm_downgrade=False):
                         mower_ota.reconstruct(
                             path, mower_package.folder()/ota['base_id'], reconstructed,
                             from_version=ota['from_version'], to_version=plan['version'])
-                        result = mower_package.install(reconstructed)
+                        result = mower_package.install(reconstructed, expected_version=plan['version'])
                     except Exception as exc:
                         _job.update(message=f'OTA 不可用（{exc}），改用完整 Mower 包')
                         if path is not None: path.unlink(missing_ok=True)
@@ -617,7 +629,7 @@ def submit(check_id, background=False, force=False, confirm_downgrade=False):
                 with path.open('rb') as stream: actual = hashlib.file_digest(stream, 'sha256').hexdigest()
                 if actual != plan['sha256']: raise ValueError('更新包内容已改变，请重新导入')
             if result is None and plan['kind'] == 'mower':
-                result = mower_package.install(path)
+                result = mower_package.install(path, expected_version=plan['version'])
             elif result is None and plan['kind'] == 'python': result = python_package.install(path)
             elif result is None:
                 import server

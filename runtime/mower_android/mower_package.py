@@ -52,6 +52,11 @@ def valid_id(value):
     return isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value) is not None
 
 
+def valid_version(value):
+    return isinstance(value, str) and re.fullmatch(
+        r'\d+\.\d+\.\d+(?:-alpha\.\d+(?:\.g[0-9a-f]{8})?)?', value) is not None
+
+
 def inspect(package, *, apk_code=None):
     with zipfile.ZipFile(package) as z:
         entries = z.infolist()
@@ -83,7 +88,7 @@ def inspect(package, *, apk_code=None):
             with z.open(runtime['file']) as stream:
                 if hashlib.file_digest(stream, 'sha256').hexdigest() != runtime['sha256']:
                     raise ValueError('Python 运行环境校验失败')
-        if not re.fullmatch(r'\d+\.\d+\.\d+(?:-alpha\.\d+(?:\.g[0-9a-f]{8})?)?', str(meta.get('version', ''))) or not re.fullmatch(r'[a-f0-9]{40}', str(meta.get('revision', ''))):
+        if not valid_version(meta.get('version')) or not re.fullmatch(r'[a-f0-9]{40}', str(meta.get('revision', ''))):
             raise ValueError('Mower 版本清单无效')
         for entry in entries:
             name = entry.filename; parts = PurePosixPath(name).parts
@@ -104,8 +109,10 @@ def inspect(package, *, apk_code=None):
 
 
 @serialized
-def install(package):
+def install(package, *, expected_version=None):
     package = Path(package); meta = inspect(package)
+    if expected_version is not None and meta['version'] != expected_version.removeprefix('v'):
+        raise ValueError('Mower 更新包与目标版本不一致')
     with package.open('rb') as stream: ident = hashlib.file_digest(stream, 'sha256').hexdigest()
     root = folder(); target = root/ident
     if not target.exists():
