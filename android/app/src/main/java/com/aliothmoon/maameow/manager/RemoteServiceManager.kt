@@ -43,7 +43,7 @@ object RemoteServiceManager {
     suspend fun retireForCoreUpdate(expected: RemoteService) = withContext(Dispatchers.IO) {
         connecting.lock()
         try {
-            check(service?.asBinder() === expected.asBinder()) { "后台连接已改变，请重新连接" }
+            check(getInstanceOrNull()?.asBinder() === expected.asBinder()) { "后台连接已改变，请重新连接" }
             // Binder destruction can block; the remote ProcessExit watchdog owns its deadline.
             kotlin.concurrent.thread(name = "maa-background-exit", isDaemon = true) {
                 runCatching { expected.destroy() }

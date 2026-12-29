@@ -15,6 +15,26 @@
 
 Mower 保留固定 1920×1080 分辨率、现有 AIDL 事务编号以及本地服务同步清理的处理。FPS 监控已有同步保护；定时唤醒未使用上游会影响勿扰模式的系统闹钟调用。Android 17 最近任务列表调整依赖 Meow 的任务对象控制路径，本次未移植。任务调度、更新器和原生进程死亡记录功能不在本次范围内。构建和离线测试不能代替 ROM 上的预览、熄屏及 Root/Shizuku 验证。
 
+## MAA-Meow v0.31.0-beta.1 适配
+
+[MAA-Meow v0.30.2 至 v0.31.0-beta.1 的变更](https://github.com/Aliothmoon/MAA-Meow/compare/v0.30.2...v0.31.0-beta.1)中，Android 宿主采用的修复见 [UPSTREAM.json](../UPSTREAM.json) 的 `android_host_0_31_0_beta_1`。
+
+- Mower 异步提交 MAA 连接请求，按请求编号核对回调，并确认核心仍然连接。回调等待预算为 9.5 秒，每次最多等待 1.5 秒。服务停止、后台进程切换或用户开始接管游戏时，Mower 取消等待。更新核心前也会复查原后台进程是否仍在线。
+- 主屏仍在熄屏或低功耗显示状态时，Mower 按冷唤醒处理。输入前若屏幕再次熄灭，最多补亮一次，并重新确认锁屏和手势录制时的屏幕方向、尺寸。Mower 每次解锁只提交一次 PIN 或手势。
+- 定时唤醒和备用任务记录系统启动次数，设备重启后清理上次开机的预约。系统无法打开文件选择器时，WebUI 结束本次选择并显示提示。
+
+### 截图与操作诊断
+
+Meow 增加了画面尺寸和取帧错误日志。Mower 另保留上一张未转换的画面。最新帧转换失败时，优先尝试这张画面，再考虑上次成功转换的画面。取帧或转换失败后，Mower 拒绝使用到达时间已超过或等于 1 秒的回退画面。静止画面没有新帧且未发生错误时仍可正常读取。
+
+MAA 运行期间，Android 宿主在监测时将核心版本、取帧和触控状态写入诊断包的 `python.log`。取帧锁忙时只记 `capture=busy`，监测不等待转换。
+
+- `frame_count` 是收到的帧数。`published` 是最近成功转换的帧号，`age_ms` 从该帧到达时算起。
+- `image`、`buffer`、`stride` 和 `format` 记录图像与硬件缓冲区的尺寸、行跨度和像素格式。`acquire_errors`、`conversion_errors` 和 `fallbacks` 分别统计取帧失败、转换未完成和回退读取次数。
+- `uptime_ms`、`down_ms` 和 `up_ms` 均使用 Android 的开机运行时间，分别表示采样、最近按下和最近抬起的时间。`rejected` 统计注入失败的触控事件。日志不记录触点坐标。
+
+Mower 沿用现有的 Python 调度、WebUI 和 Android 后台进程。Meow 独立 worker、定时守护进程、日志拦截器及 Compose 界面的内部修复不适用于这些路径。Mower 将用户指定的关卡编号直接交给 MAA，未改写已有作战计划。本次同步不修改 MaaCore 的关卡识别资源。
+
 ## MAA-Meow v0.30.2 适配
 
 [MAA-Meow v0.30.2](https://github.com/Aliothmoon/MAA-Meow/tree/6bca55e6da4e54b6fe56a49b12a1f52fba1523d2) 的对应提交见 [UPSTREAM.json](../UPSTREAM.json) 中的 `android_host_0_30_2`。

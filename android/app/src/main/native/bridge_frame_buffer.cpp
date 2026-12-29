@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <sstream>
 
 #include "bridge_pixels.h"
 
@@ -16,8 +17,20 @@ static std::atomic<int> g_buffer_states[FRAME_BUFFER_COUNT] = {
 };
 static std::atomic<int> g_reader_counts[FRAME_BUFFER_COUNT] = {0, 0, 0};
 static std::atomic<FrameBuffer *> g_read_buffer{nullptr};
-static std::atomic<int64_t> g_frame_count{0};
+static int geometryLogs;
+static AHardwareBuffer_Desc lastGeometry{};
+static int32_t lastImageWidth, lastImageHeight;
 static std::atomic<bool> g_frame_buffers_initialized{false};
+
+// Called under g_callbackMutex while the capturer is active.
+std::string FrameGeometryDiagnostics() {
+    if (!geometryLogs) return {};
+    std::ostringstream out;
+    out << " image=" << lastImageWidth << "x" << lastImageHeight
+        << " buffer=" << lastGeometry.width << "x" << lastGeometry.height
+        << " stride=" << lastGeometry.stride << " format=" << lastGeometry.format;
+    return out.str();
+}
 
 static int GetBufferIndex(FrameBuffer *buf) {
     return buf->index;
@@ -155,7 +168,6 @@ void InitFrameBuffers(int width, int height) {
                 g_reader_counts[j].store(0, std::memory_order_release);
             }
             g_read_buffer.store(nullptr, std::memory_order_release);
-            g_frame_count.store(0, std::memory_order_release);
             return;
         }
 
@@ -169,7 +181,7 @@ void InitFrameBuffers(int width, int height) {
     }
 
     g_read_buffer.store(nullptr, std::memory_order_release);
-    g_frame_count.store(0, std::memory_order_release);
+    geometryLogs = 0;
     g_frame_buffers_initialized.store(true, std::memory_order_release);
     LOGI("InitFrameBuffers: Success %dx%d", width, height);
 }
@@ -190,10 +202,11 @@ void ReleaseFrameBuffers() {
     }
 
     g_read_buffer.store(nullptr, std::memory_order_release);
-    g_frame_count.store(0, std::memory_order_release);
+    geometryLogs = 0;
 }
 
-FrameWriteResult WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
+FrameWriteResult WriteHardwareBufferToFrame(AHardwareBuffer *buffer, int64_t frameId,
+                                            int32_t imageWidth, int32_t imageHeight) {
     if (!buffer || !g_frame_buffers_initialized.load(std::memory_order_acquire)) {
         return FrameWriteResult::Invalid;
     }
@@ -203,6 +216,29 @@ FrameWriteResult WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
         return FrameWriteResult::Busy;
     }
 
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(buffer, &desc);
+    if (geometryLogs < 8 && (geometryLogs == 0 || imageWidth != lastImageWidth ||
+        imageHeight != lastImageHeight || desc.width != lastGeometry.width ||
+        desc.height != lastGeometry.height || desc.stride != lastGeometry.stride ||
+        desc.format != lastGeometry.format)) {
+        ++geometryLogs;
+        LOGW("Frame geometry: target=%dx%d image=%dx%d ahb=%ux%u stride=%u fmt=0x%x usage=0x%llx",
+             target->width, target->height, imageWidth, imageHeight, desc.width, desc.height,
+             desc.stride, desc.format, static_cast<unsigned long long>(desc.usage));
+    }
+    lastImageWidth = imageWidth;
+    lastImageHeight = imageHeight;
+    lastGeometry = desc;
+    if (imageWidth != target->width || imageHeight != target->height ||
+        desc.width < static_cast<uint32_t>(target->width) ||
+        desc.height < static_cast<uint32_t>(target->height) ||
+        desc.stride < desc.width || desc.stride > SIZE_MAX / 4u / target->height ||
+        (desc.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM &&
+         desc.format != AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM)) {
+        MarkBufferFree(target);
+        return FrameWriteResult::Invalid;
+    }
     void *srcAddr = nullptr;
     if (AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr,
                              &srcAddr) != 0) {
@@ -210,13 +246,16 @@ FrameWriteResult WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
         return FrameWriteResult::Invalid;
     }
 
-    AHardwareBuffer_Desc desc;
-    AHardwareBuffer_describe(buffer, &desc);
+    if (!srcAddr) {
+        AHardwareBuffer_unlock(buffer, nullptr);
+        MarkBufferFree(target);
+        return FrameWriteResult::Invalid;
+    }
     ProcessFrameDataV2(static_cast<uint8_t *>(srcAddr), target->bgr_data, target->width,
-                       target->height, static_cast<int>(desc.stride) * 4);
+                       target->height, static_cast<size_t>(desc.stride) * 4);
     AHardwareBuffer_unlock(buffer, nullptr);
 
-    target->frame_count = g_frame_count.fetch_add(1, std::memory_order_acq_rel) + 1;
+    target->frame_count = frameId;
     CommitWriteBuffer(target);
     return FrameWriteResult::Written;
 }

@@ -1,6 +1,7 @@
 package com.aliothmoon.maameow.remote.internal
 
 import android.os.SystemClock
+import android.view.Display
 import android.view.KeyEvent
 import com.aliothmoon.maameow.constant.WakeUnlockResult
 import com.aliothmoon.maameow.domain.models.UnlockGesture
@@ -29,6 +30,10 @@ object WakeUnlockController {
 
     /** 限制稳定等待，避免拉长定时任务启动耗时 */
     private const val BOUNCER_SETTLE_MAX_MS = 5_000L
+    private const val COLD_BOUNCER_SETTLE_MS = 2_000L
+    private const val GESTURE_SETTLE_MS = 800L
+    private const val COLD_GESTURE_SETTLE_MS = 2_400L
+    private const val GESTURE_SETTLE_MAX_MS = 3_000L
     private const val DIGIT_GAP_MS = 50L
 
     /** 测试：上锁/息屏后等待系统稳定再解锁 */
@@ -84,45 +89,77 @@ object WakeUnlockController {
         return WakeUnlockResult.OK
     }
 
-    internal fun bouncerSettleMs(wakeCostMs: Long): Long =
-        (BOUNCER_SETTLE_MS + wakeCostMs * 2).coerceAtMost(BOUNCER_SETTLE_MAX_MS)
-
-    /**
-     * 亮屏并确认 keyguard 还在
-     * @return 非 null 即调用方应当直接返回的结果码
-     */
-    private fun wakeAndRequireKeyguard(pm: PowerManager, wm: WindowManager): Int? {
-        val startMs = SystemClock.elapsedRealtime()
-        val screenWasOn = pm.isScreenOn(0)
-        if (!ensureScreenOn(pm)) {
-            Ln.w("$TAG: screen did not turn on after wakeUp and key fallback")
-            return WakeUnlockResult.WAKE_FAILED
-        }
-        Ln.i(
-            "$TAG: screen on in ${SystemClock.elapsedRealtime() - startMs}ms," +
-                    " wasOn=$screenWasOn"
-        )
-
-        val locked = wm.isKeyguardLocked
-        if (locked == null) {
-            Ln.w("$TAG: isKeyguardLocked unavailable")
-            return WakeUnlockResult.UNSUPPORTED
-        }
-        if (!locked) {
-            Ln.i("$TAG: keyguard not showing, nothing to do")
-            return WakeUnlockResult.OK
-        }
-        return null
+    internal fun bouncerSettleMs(wakeCostMs: Long, coldWake: Boolean = false): Long {
+        val base = if (coldWake) COLD_BOUNCER_SETTLE_MS else BOUNCER_SETTLE_MS
+        return (base + wakeCostMs * 2).coerceAtMost(BOUNCER_SETTLE_MAX_MS)
     }
+
+    internal fun gestureSettleMs(wakeCostMs: Long, coldWake: Boolean = false): Long {
+        val base = if (coldWake) COLD_GESTURE_SETTLE_MS else GESTURE_SETTLE_MS
+        return (base + if (coldWake) wakeCostMs * 2 else 0L).coerceAtMost(GESTURE_SETTLE_MAX_MS)
+    }
+
+    /** 被别的来源抢先点亮时 isScreenOn 已为 true，面板却还在 OFF/DOZE 过渡，仍按冷唤醒等 */
+    internal fun isColdWake(screenWasOn: Boolean, initialDisplay: Int): Boolean = when (initialDisplay) {
+        Display.STATE_OFF, Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND -> true
+        else -> !screenWasOn
+    }
+
+    internal fun panelReady(interactive: Boolean, state: Int): Boolean =
+        interactive && (state == Display.STATE_ON || state == Display.STATE_UNKNOWN)
+
+    private fun panelReady(pm: PowerManager) =
+        panelReady(pm.isScreenOn(0), ServiceManager.getDisplayManager().getDisplayState(0))
+
+    private fun lightPanel(pm: PowerManager): Boolean =
+        ensureScreenOn(pm) && pollUntil(2_000L, 50L) { panelReady(pm) }
+
+    private fun keyguardResult(wm: WindowManager): Int? = when (wm.isKeyguardLocked) {
+        false -> WakeUnlockResult.OK
+        null -> WakeUnlockResult.UNSUPPORTED
+        true -> null
+    }
+
+    private data class Wake(val cold: Boolean, val costMs: Long)
+
+    private fun wakePanel(pm: PowerManager): Wake? {
+        val start = SystemClock.elapsedRealtime()
+        val cold = isColdWake(pm.isScreenOn(0), ServiceManager.getDisplayManager().getDisplayState(0))
+        if (!lightPanel(pm)) return null
+        if (cold) pm.userActivity(0)
+        return Wake(cold, SystemClock.elapsedRealtime() - start)
+    }
+
+    /** Only repeat screen preparation. Never submit a PIN or recorded gesture twice. */
+    internal fun beforeInput(
+        ready: () -> Boolean,
+        keyguardResult: () -> Int?,
+        relight: () -> Boolean,
+        resettle: () -> Int?,
+    ): Int? {
+        keyguardResult()?.let { return it }
+        if (!ready()) {
+            if (!relight()) return WakeUnlockResult.WAKE_FAILED
+            keyguardResult()?.let { return it }
+            resettle()?.let { return it }
+            if (!ready()) return WakeUnlockResult.WAKE_FAILED
+        }
+        return keyguardResult()
+    }
+
+    private fun beforeInput(pm: PowerManager, wm: WindowManager, resettle: () -> Int?) =
+        beforeInput({ panelReady(pm) }, { keyguardResult(wm) }, {
+            if (lightPanel(pm)) { pm.userActivity(0); true } else false
+        }, resettle)
 
     /** 亮屏并解除锁屏；@param credential 纯数字 PIN，无凭证锁屏传空串 */
     fun unlock(credential: String): Int {
         val pm = ServiceManager.getPowerManager()
         val wm = ServiceManager.getWindowManager()
 
-        val wakeStartMs = SystemClock.elapsedRealtime()
-        wakeAndRequireKeyguard(pm, wm)?.let { return it }
-        val wakeCostMs = SystemClock.elapsedRealtime() - wakeStartMs
+        val wake = wakePanel(pm) ?: return WakeUnlockResult.WAKE_FAILED
+        if (wake.cold) Thread.sleep(300L)
+        keyguardResult(wm)?.let { return it }
 
         val secure = wm.isKeyguardSecure(0) ?: false
         Ln.i("$TAG: keyguard locked, secure=$secure")
@@ -152,13 +189,14 @@ object WakeUnlockController {
             return WakeUnlockResult.CREDENTIAL_REQUIRED
         }
 
-        // bouncer 弹出期间 isKeyguardLocked 仍为 true，先 settle
-        val settleMs = bouncerSettleMs(wakeCostMs)
-        Thread.sleep(settleMs)
-        Ln.i(
-            "$TAG: injecting ${credential.length} PIN digits after ${settleMs}ms settle" +
-                    " (wake ${wakeCostMs}ms)"
-        )
+        Thread.sleep(bouncerSettleMs(wake.costMs, wake.cold))
+        beforeInput(pm, wm) {
+            Thread.sleep(300L)
+            keyguardResult(wm)?.let { return@beforeInput it }
+            if (!wm.dismissKeyguard()) return@beforeInput WakeUnlockResult.UNSUPPORTED
+            Thread.sleep(COLD_BOUNCER_SETTLE_MS)
+            null
+        }?.let { return it }
 
         val injectStartMs = SystemClock.elapsedRealtime()
         for (c in credential) {
@@ -200,16 +238,21 @@ object WakeUnlockController {
         val pm = ServiceManager.getPowerManager()
         val wm = ServiceManager.getWindowManager()
 
-        wakeAndRequireKeyguard(pm, wm)?.let { return it }
+        val wake = wakePanel(pm) ?: return WakeUnlockResult.WAKE_FAILED
+        keyguardResult(wm)?.let { return it }
 
-        // 先等锁屏旋转动画稳定，再校验；不 dismissKeyguard 改变录制起始页面。
-        val screen = awaitStableScreenGeometry(
+        fun stableScreen(settle: Long) = awaitStableScreenGeometry(
             read = { ScreenGeometry.current() },
             now = { SystemClock.uptimeMillis() },
             sleep = { Thread.sleep(it) },
-        ) ?: return WakeUnlockResult.GESTURE_SCREEN_MISMATCH
-        if (wm.isKeyguardLocked == false) return WakeUnlockResult.OK
-        if (wm.isKeyguardLocked != true) return WakeUnlockResult.UNSUPPORTED
+            settleMs = settle,
+        )
+        var observed = stableScreen(gestureSettleMs(wake.costMs, wake.cold))
+        beforeInput(pm, wm) {
+            observed = stableScreen(COLD_GESTURE_SETTLE_MS)
+            null
+        }?.let { return it }
+        val screen = observed ?: return WakeUnlockResult.GESTURE_SCREEN_MISMATCH
         if (screen.rotation != gesture.rotation || screen.width != gesture.screenWidth || screen.height != gesture.screenHeight) {
             Ln.w("$TAG: lock screen geometry differs from recording; record again")
             return WakeUnlockResult.GESTURE_SCREEN_MISMATCH
@@ -233,7 +276,7 @@ object WakeUnlockController {
     }
 
     /** 只亮屏，不碰 keyguard；录制手势时用，和回放走同一条唤醒路径 */
-    fun wakeScreen(): Boolean = ensureScreenOn(ServiceManager.getPowerManager())
+    fun wakeScreen(): Boolean = lightPanel(ServiceManager.getPowerManager())
 
     private fun ensureScreenOn(pm: PowerManager): Boolean =
         ScreenPowerAttempts.run(

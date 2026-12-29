@@ -21,7 +21,12 @@ class AndroidMaaCore {
     private var instance: Pointer? = null
     private val events = ArrayDeque<JSONObject>()
     private var sequence = 0L
+    @Volatile private var connection: MaaConnection? = null
     private val callback = AsstApiCallback { msg, detail, _ ->
+        if (msg == MaaConnection.ASYNC_CALL_INFO) {
+            if (detail != null) connection?.accept(detail)
+            return@AsstApiCallback
+        }
         synchronized(events) {
             events.add(JSONObject().put("id", ++sequence).put("msg", msg).put("details", detail ?: "{}"))
             while (events.size > 4096) events.removeFirst()
@@ -79,6 +84,13 @@ class AndroidMaaCore {
         if (method == "maa_status") return JSONObject().put("version", api?.AsstGetVersion() ?: "unloaded")
             .put("running", instance?.let { api?.AsstRunning(it) } ?: false)
             .put("component_hash", loaded ?: "")
+        if (method == "maa_connect_result") {
+            val attempt = checkNotNull(connection) { "没有待确认的 MAA 连接" }
+            if (!attempt.await(p.getInt("id"), p.getLong("timeout_ms"))) return false
+            check(core().AsstConnected(instance)) { "MAA Android 控制器连接已断开" }
+            return true
+        }
+        check(method == "maa_stop" || connection?.finished() != false) { "MAA 正在连接，请稍后重试或重启后台服务" }
         val core = core()
         if (method == "maa_prepare") {
             check(!running()) { "MAA 正在运行，请先停止当前任务再重新连接" }
@@ -87,8 +99,14 @@ class AndroidMaaCore {
             val settings = JSONObject().put("library_path", p.getString("bridge_library"))
                 .put("screen_resolution", JSONObject().put("width", 1920).put("height", 1080))
                 .put("display_id", display).put("force_stop", false)
-            check(core.AsstAsyncConnect(instance, "", "Android", settings.toString(), 1) > 0 && core.AsstConnected(instance)) { "MAA Android 控制器连接失败" }
-            return core.AsstGetVersion()
+            val attempt = MaaConnection()
+            connection = attempt
+            try {
+                return attempt.submit { core.AsstAsyncConnect(instance, "", "Android", settings.toString(), 0) }
+            } catch (error: Throwable) {
+                connection = null
+                throw error
+            }
         }
         val ptr = instance ?: error("MAA 尚未连接")
         return when (method) {
@@ -123,5 +141,6 @@ class AndroidMaaCore {
         }
     }
     fun stop() { instance?.let { api?.AsstStop(it) } }
+    fun version() = api?.AsstGetVersion() ?: "unloaded"
     fun running() = instance?.let { api?.AsstRunning(it) } ?: false
 }

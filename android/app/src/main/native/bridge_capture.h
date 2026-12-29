@@ -5,6 +5,9 @@
 #include <media/NdkImage.h>
 #include <memory>
 #include <mutex>
+#include <string>
+
+std::string CaptureDiagnostics();
 
 using ImagePtr = std::shared_ptr<AImage>;
 extern std::mutex g_callbackMutex;

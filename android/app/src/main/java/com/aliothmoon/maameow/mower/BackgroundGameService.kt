@@ -97,6 +97,9 @@ class BackgroundGameService : RemoteService.Stub() {
                     .put("display_backend", BackgroundDisplay.backendName()).put("display_warning", BackgroundDisplay.warning())
                     .put("display_state", BackgroundDisplay.getDisplayState())
                     .put("frame_count", NativeBridgeLib.getFrameCount())
+                    .put("capture", NativeBridgeLib.captureDiagnostics())
+                    .put("touch", com.aliothmoon.maameow.maa.DriverClass.touchDiagnostics())
+                    .put("maa_version", maa.version())
                     .put("fps", com.aliothmoon.maameow.remote.internal.GameFpsMonitor.currentFps())
                     .put("width", width).put("height", height).put("maa_running", maa.running())
             }

@@ -4,7 +4,9 @@ import android.app.Application
 import android.app.job.JobScheduler
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.SystemClock
+import android.provider.Settings
 import com.aliothmoon.maameow.RemoteService
 import com.aliothmoon.maameow.constant.TextInjectResult
 import java.lang.reflect.Proxy
@@ -44,6 +46,24 @@ class MeowAndroidTest {
         MowerWakeReceiver.cancel(context)
         assertNull(jobs.getPendingJob(MowerWakeReceiver.GUARD_ID))
         assertFalse(prefs.contains("due"))
+    }
+
+    @Test fun bootDropsOnlyDeadlinesFromThePreviousBoot() {
+        val prefs = context.getSharedPreferences("runtime-wake", 0)
+        prefs.edit().putBoolean("requested", true).apply()
+        context.getSharedPreferences("android-system", 0).edit()
+            .putBoolean("wake_guard", true).putBoolean("restart_on_boot", false).apply()
+        val jobs = context.getSystemService(JobScheduler::class.java)
+        Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, 2)
+        MowerWakeReceiver.schedule(context, 120)
+        val receiver = MowerWakeReceiver()
+        receiver.onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertTrue(prefs.contains("due"))
+        assertNotNull(jobs.getPendingJob(MowerWakeReceiver.GUARD_ID))
+        Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, 3)
+        receiver.onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertFalse(prefs.contains("due"))
+        assertNull(jobs.getPendingJob(MowerWakeReceiver.GUARD_ID))
     }
 
     @Test fun vendorSettingsHaveAppDetailsFallback() {

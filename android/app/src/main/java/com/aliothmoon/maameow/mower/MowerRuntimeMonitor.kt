@@ -59,10 +59,12 @@ class MowerRuntimeMonitor(
             val observation = "screen_on=$screenOn primary=${screenStateLabel(primary, screenOn)}" +
                 " display=${game.optInt("display_id", -1)} state=${game.optInt("display_state", 0)}" +
                 " valid=${game.optBoolean("display_valid")} alive=${game.optBoolean("alive")}" +
-                " on_display=${game.optBoolean("on_display")}"
-            if (observation != lastDisplayObservation) {
+                " on_display=${game.optBoolean("on_display")} maa=${game.optString("maa_version")}" +
+                " running=${game.optBoolean("maa_running")}"
+            if (observation != lastDisplayObservation || game.optBoolean("maa_running")) {
                 lastDisplayObservation = observation
-                val message = "后台显示状态 $observation frame_count=${game.optLong("frame_count", -1)}"
+                val message = "后台显示状态 $observation frame_count=${game.optLong("frame_count", -1)}" +
+                    " ${game.optString("capture")} ${game.optString("touch")}"
                 android.util.Log.i("Mower", message)
                 runCatching { java.io.File(context.filesDir, "python.log").appendText("\n${java.time.Instant.now()} $message\n") }
             }

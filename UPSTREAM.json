@@ -74,6 +74,20 @@
         "6d30d90530423f4c5569c3d02f4931407b11ac37": "Reuse bridge_pixels.cpp and bridge_pixels.h. Adapt the pixel tests to the native host harness.",
         "e4c37b08751ab0656cf8823879160afdb0806f59": "Report primary display power separately from interactivity in existing diagnostics."
       }
+    },
+    "android_host_0_31_0_beta_1": {
+      "version": "v0.31.0-beta.1",
+      "source_commit": "189c3afe28cbd94ef922acc927f4351675536c38",
+      "license": "AGPL-3.0",
+      "adaptations": {
+        "b5d9f48ce3306802157a9e740f21145088617157": "Discard elapsed-time wake deadlines from a previous boot in Mower alarms and JobScheduler.",
+        "6d906730e88b905712222a07b895f2f2dd2cd58d": "Recheck the current live Binder before retiring the background process for a core update.",
+        "dbbc61209f3d28b3ddb19eacf9738222a3368dae": "Wait for the matching asynchronous connection callback for up to 9.5 seconds. Recheck service lifetime and takeover between waits.",
+        "f122b39efff07149415b5a824a3e01e0e9fb8327": "Capture geometry and acquisition errors. Mower also tracks frame age, fallback reads and touch timing.",
+        "35b7b4fa14553afcbdfb0b189273ed775ec8581b": "Wait for the primary display panel and account for cold wake in lock screen settling.",
+        "9e845238e25ec396497f649b0b5467ac843790aa": "Report an unavailable Android document picker and complete the WebView callback.",
+        "189c3afe28cbd94ef922acc927f4351675536c38": "Relight once if the panel goes dark before input. Preserve the single submission policy for PINs and gestures."
+      }
     }
   },
   "maa": {

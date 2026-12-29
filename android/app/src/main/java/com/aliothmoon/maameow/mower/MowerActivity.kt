@@ -214,7 +214,12 @@ class MowerActivity : Activity() {
                 return try {
                     startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 7002)
                     true
-                } catch (_: Exception) { fileSelection?.onReceiveValue(null); fileSelection = null; true }
+                } catch (_: Exception) {
+                    fileSelection = null
+                    callback?.onReceiveValue(null)
+                    Toast.makeText(this@MowerActivity, "无法打开文件选择器，请检查系统文件管理器是否可用", Toast.LENGTH_LONG).show()
+                    true
+                }
             }
         }
         webViewClient = object : WebViewClient() {
