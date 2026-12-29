@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 
 class MowerWakeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -18,6 +19,11 @@ class MowerWakeReceiver : BroadcastReceiver() {
     private fun deliver(context: Context, intent: Intent) {
         val prefs = context.getSharedPreferences("runtime-wake", 0)
         val boot = intent.action == Intent.ACTION_BOOT_COMPLETED
+        // Elapsed time resets on reboot. Keep a new alarm scheduled before BOOT_COMPLETED.
+        if (prefs.contains("due") && staleDeadline(context, prefs, boot)) {
+            cancel(context)
+            if (!boot) return
+        }
         if (boot && !AndroidSystemSettings(context).enabled("restart_on_boot")) return
         if (!boot) {
             val guard = intent.action == "mower-guard"
@@ -32,6 +38,16 @@ class MowerWakeReceiver : BroadcastReceiver() {
     }
     companion object {
         internal const val GUARD_ID = 7011
+        private fun bootCount(context: Context) = runCatching {
+            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        }.getOrDefault(-1)
+
+        private fun staleDeadline(context: Context, prefs: android.content.SharedPreferences, boot: Boolean): Boolean {
+            val saved = prefs.getInt("boot_count", -1)
+            val current = bootCount(context)
+            return if (saved >= 0 && current >= 0) saved != current else boot
+        }
+
         private fun pending(context: Context, due: Long) = PendingIntent.getBroadcast(context, 7010,
             Intent(context, MowerWakeReceiver::class.java).setAction("mower-wake").putExtra("due", due),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -40,7 +56,8 @@ class MowerWakeReceiver : BroadcastReceiver() {
             if (delaySeconds <= 0) return cancel(context)
             val alarms = context.getSystemService(AlarmManager::class.java)
             val time = android.os.SystemClock.elapsedRealtime() + delaySeconds.coerceAtMost(7 * 86400) * 1000
-            context.getSharedPreferences("runtime-wake", 0).edit().putLong("due", time).apply()
+            context.getSharedPreferences("runtime-wake", 0).edit()
+                .putLong("due", time).putInt("boot_count", bootCount(context)).apply()
             val operation = pending(context, time)
             try {
                 if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms())
@@ -54,7 +71,7 @@ class MowerWakeReceiver : BroadcastReceiver() {
                 val jobs = context.getSystemService(android.app.job.JobScheduler::class.java)
                 val prefs = context.getSharedPreferences("runtime-wake", 0)
                 val due = prefs.getLong("due", 0)
-                if (due <= 0 || !prefs.getBoolean("requested", false) ||
+                if (due <= 0 || staleDeadline(context, prefs, boot = false) || !prefs.getBoolean("requested", false) ||
                     !AndroidSystemSettings(context).enabled("wake_guard")) {
                     jobs.cancel(GUARD_ID)
                     return
@@ -69,7 +86,7 @@ class MowerWakeReceiver : BroadcastReceiver() {
         }
 
         @Synchronized fun cancel(context: Context) {
-            context.getSharedPreferences("runtime-wake", 0).edit().remove("due").apply()
+            context.getSharedPreferences("runtime-wake", 0).edit().remove("due").remove("boot_count").apply()
             context.getSystemService(AlarmManager::class.java).cancel(pending(context, 0))
             refreshGuard(context)
         }

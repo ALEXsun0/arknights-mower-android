@@ -14,12 +14,24 @@ import kotlin.concurrent.thread
 import com.aliothmoon.maameow.root.ProcessExit
 
 /** Shizuku owns the display and official Android MAA core; Python owns scheduling. */
-class BackgroundGameService : RemoteService.Stub() {
+class BackgroundGameService(private val host: android.content.Context? = null) : RemoteService.Stub() {
     companion object { @JvmStatic var current: BackgroundGameService? = null; private set }
     private val maa = AndroidMaaCore()
+    private var component = ""
+    @Volatile private var workerMode: Boolean? = null
+    private val worker = MaaWorkerSession(
+        launch = { display -> MaaWorkerProcess.launch(checkNotNull(host), component, display) },
+        cancelTouch = { InputControlUtils.cancel(it) },
+    )
     private val recovery = RecoveryJournal(java.io.File("/data/local/tmp/mower-recovery"))
+    private var staleFrames = StaleFrameGuard()
+    private val proximity = ProximityGuard(recovery)
+    private val volume = PlayerVolume()
+    private val players = PlayerMute(recovery, ::gameUid, {
+        audioCommand("/system/bin/settings", "get", "global", "boot_count").trim().toInt()
+    }, volume::detach, volume::set)
     private val audio = GameAudioSession({ audioModes(it).packageMode },
-        { pkg, mode -> setAudioMode(pkg, mode) }, recovery::saveAudio)
+        { pkg, mode -> setAudioMode(pkg, mode) }, recovery::saveAudio, players)
     init {
         if (Process.myUid() == 0) {
             // Use the shell identity expected by Android's display attribution checks.
@@ -28,9 +40,17 @@ class BackgroundGameService : RemoteService.Stub() {
         }
         Workarounds.apply()
         check(recovery.claim(Process.myPid(), RecoveryRunner.previousOwner)) { "已有后台进程正在运行或恢复" }
+        proximity.recover()
         com.aliothmoon.maameow.remote.internal.PowerController.destroy()
+        runCatching { players.recover(::allowed) }
+            .onFailure { android.util.Log.w("Mower", "恢复游戏播放器音量失败", it) }
         runCatching { audio.recover(recovery.audio().filterKeys(::allowed)) }
             .onFailure { android.util.Log.w("Mower", "恢复游戏声音失败", it) }
+        host?.packageName?.let { name ->
+            runCatching {
+                recovery.rememberHost(Process.myPid())?.let { NativeCrashReport.collect(it, "$name:background") }
+            }.onFailure { android.util.Log.w("Mower", "未能记录后台进程编号", it) }
+        }
         current = this
     }
     override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
@@ -38,9 +58,25 @@ class BackgroundGameService : RemoteService.Stub() {
         try { return super.onTransact(code, data, reply, flags) }
         finally { android.os.Binder.restoreCallingIdentity(identity) }
     }
-    override fun installCore(zip: ParcelFileDescriptor, hash: String) = maa.install(zip, hash)
+    @Synchronized override fun installCore(zip: ParcelFileDescriptor, hash: String): Boolean {
+        if (workerMode == true && component != hash) {
+            zip.close()
+            error("MAA 已更新，请先切换核心")
+        }
+        return maa.install(zip, hash).also { if (it) component = hash }
+    }
+
+    @Synchronized private fun coreCall(request: org.json.JSONObject): Any {
+        val display = BackgroundDisplay.getDisplayId()
+        if (request.getString("method") == "maa_prepare" && workerMode == null) {
+            workerMode = request.getJSONObject("params").optBoolean("worker")
+        }
+        return if (workerMode == true) worker.call(request, display, component) else maa.call(request, display)
+    }
+
+    private fun coreStatus() = coreCall(org.json.JSONObject().put("method", "maa_status")) as org.json.JSONObject
     override fun maaRpc(request: String): String = try {
-        org.json.JSONObject().put("ok", true).put("result", maa.call(org.json.JSONObject(request), BackgroundDisplay.getDisplayId())).toString()
+        org.json.JSONObject().put("ok", true).put("result", coreCall(org.json.JSONObject(request))).toString()
     } catch (e: Exception) { org.json.JSONObject().put("ok", false).put("error", e.message).toString() }
 
     private var width = 1920
@@ -49,7 +85,10 @@ class BackgroundGameService : RemoteService.Stub() {
     @Synchronized override fun systemRpc(request: String): String = try {
         val p = org.json.JSONObject(request)
         val result: Any = when (p.getString("action")) {
-            "wake" -> { check(com.aliothmoon.maameow.remote.internal.WakeUnlockController.wakeScreen()) { "无法唤醒屏幕" }; true }
+            "wake" -> duringWake(p.optBoolean("proximity_guard")) {
+                check(com.aliothmoon.maameow.remote.internal.WakeUnlockController.wakeScreen()) { "无法唤醒屏幕" }
+                true
+            }
             "sleep" -> com.aliothmoon.maameow.remote.internal.WakeUnlockController.lockAndSleep()
             "keep_bright" -> {
                 val pm = com.aliothmoon.maameow.third.wrappers.ServiceManager.getPowerManager()
@@ -66,7 +105,7 @@ class BackgroundGameService : RemoteService.Stub() {
             )
             "manual_text", "manual_paste" -> {
                 val target = display()
-                check(BackgroundDisplay.hasOwnFocus() && !maa.running()) { "需要独立焦点虚拟屏并停止 MAA" }
+                check(BackgroundDisplay.hasOwnFocus() && !coreStatus().getBoolean("running")) { "需要独立焦点虚拟屏并停止 MAA" }
                 if (p.getString("action") == "manual_paste") {
                     check(p.getInt("display") == target && BackgroundDisplay.sharesClipboard())
                     InputControlUtils.sendKey(android.view.KeyEvent.KEYCODE_PASTE, 0, target)
@@ -85,9 +124,20 @@ class BackgroundGameService : RemoteService.Stub() {
                 GameExitDiagnostics.query(pkg, p.getLong("since"))
             }
             "game_status" -> {
+                val core = coreStatus()
                 val pkg = p.getString("package"); require(allowed(pkg))
-                val alive = isAppAlive(pkg) == 1
+                val (pidStatus, pidOutput) = command("/system/bin/pidof", pkg)
+                val alive = pidStatus == 0
                 val onDisplay = BackgroundDisplay.getDisplayId() > 0 && alive && isAppOnVirtualDisplay(pkg)
+                val displayId = BackgroundDisplay.getDisplayId()
+                staleFrames.observe(displayId, pkg, NativeBridgeLib.getFrameCount(), onDisplay,
+                    pidStatus == 1 && pidOutput.isBlank(), {
+                        val (code, dump) = command("/system/bin/dumpsys", "activity", "activities")
+                        code == 0 && StaleFrameGuard.emptyDisplay(dump, displayId)
+                    }, { frame ->
+                        BackgroundDisplay.isDisplayValid() && BackgroundDisplay.getDisplayId() == displayId &&
+                            NativeBridgeLib.clearStaleFrame(frame)
+                    })
                 if (p.optBoolean("monitor") && onDisplay) com.aliothmoon.maameow.remote.internal.GameFpsMonitor.ensureStarted(pkg)
                 else com.aliothmoon.maameow.remote.internal.GameFpsMonitor.stop()
                 org.json.JSONObject().put("alive", alive).put("on_display", onDisplay)
@@ -97,16 +147,24 @@ class BackgroundGameService : RemoteService.Stub() {
                     .put("display_backend", BackgroundDisplay.backendName()).put("display_warning", BackgroundDisplay.warning())
                     .put("display_state", BackgroundDisplay.getDisplayState())
                     .put("frame_count", NativeBridgeLib.getFrameCount())
+                    .put("capture", NativeBridgeLib.captureDiagnostics())
+                    .put("touch", com.aliothmoon.maameow.maa.DriverClass.touchDiagnostics())
+                    .put("native_crash", NativeCrashReport.take())
+                    .put("maa_version", core.getString("version"))
+                    .put("maa_worker", workerMode == true).put("worker_failures", core.optInt("worker_failures"))
+                    .put("worker_error", core.optString("worker_error")).put("worker_lost", core.optBoolean("worker_lost"))
                     .put("fps", com.aliothmoon.maameow.remote.internal.GameFpsMonitor.currentFps())
-                    .put("width", width).put("height", height).put("maa_running", maa.running())
+                    .put("width", width).put("height", height).put("maa_running", core.getBoolean("running"))
             }
             "dismiss_keyguard" -> { check(command("/system/bin/wm", "dismiss-keyguard").first == 0); true }
             "audio_get", "audio_set" -> {
                 val pkg = p.getString("package"); require(allowed(pkg))
                 if (p.getString("action") == "audio_set") audio.set(pkg, p.getString("mode"))
                 val modes = audioModes(pkg)
-                org.json.JSONObject().put("mode", modes.packageMode)
-                    .put("uid_mode", modes.uidMode ?: org.json.JSONObject.NULL).put("blocked", modes.blocked)
+                val fallback = players.active(pkg)
+                org.json.JSONObject().put("mode", if (fallback) "ignore" else modes.packageMode)
+                    .put("player_mute", fallback).put("player_pending", players.pending(pkg))
+                    .put("uid_mode", modes.uidMode ?: org.json.JSONObject.NULL).put("blocked", fallback || modes.blocked)
             }
             "audio_repair" -> {
                 val (code, output) = command("/system/bin/pm", "list", "packages", "--user", "0")
@@ -114,6 +172,7 @@ class BackgroundGameService : RemoteService.Stub() {
                 val packages = output.lineSequence().map { it.trim().removePrefix("package:") }.filter { allowed(it) }.toList()
                 check(packages.isNotEmpty()) { "未找到已安装的明日方舟" }
                 for (pkg in packages) {
+                    players.restore(pkg)
                     repairGameAudio({ audioModes(pkg) }) { mode, uid ->
                         if (uid) setAudioMode(pkg, mode, uid = true) else audio.set(pkg, mode)
                     }
@@ -142,6 +201,12 @@ class BackgroundGameService : RemoteService.Stub() {
         check(process.exitValue() == 0 && !output.contains("Error", ignoreCase = true)) { "系统声音权限操作失败：$output" }
         return output
     }
+    private fun gameUid(pkg: String): Int {
+        require(allowed(pkg))
+        val output = audioCommand("/system/bin/cmd", "package", "list", "packages", "-U", "--user", "0", pkg)
+        val prefix = "package:$pkg uid:"
+        return output.lineSequence().single { it.startsWith(prefix) }.removePrefix(prefix).trim().toInt()
+    }
     private fun audioModes(pkg: String) = GameAudioModes.parse(
         audioCommand("/system/bin/cmd", "appops", "get", "--user", "0", pkg, "PLAY_AUDIO")
     )
@@ -153,6 +218,14 @@ class BackgroundGameService : RemoteService.Stub() {
         args.addAll(listOf(pkg, "PLAY_AUDIO", mode))
         audioCommand(*args.toTypedArray())
     }
+    private fun <T> duringWake(enabled: Boolean, wake: () -> T): T {
+        val user = host?.applicationInfo?.uid?.div(100000) ?: -1
+        return proximity.duringWake(enabled && VendorSettings.huaweiOrHonor, user, wake)
+    }
+
+    @Synchronized override fun unlockWithProximityGuard(kind: String, credential: String, test: Boolean) =
+        duringWake(true) { unlockPhone(kind, credential, test) }
+
     @Synchronized override fun unlockPhone(kind: String, credential: String, test: Boolean): Int {
         val controller = com.aliothmoon.maameow.remote.internal.WakeUnlockController
         return when (kind) {
@@ -172,6 +245,7 @@ class BackgroundGameService : RemoteService.Stub() {
             runCatching { NativeBridgeLib.shutdownPreview() }
         }
         preview.join(1_000)
+        proximity.recover()
         runCatching { audio.restoreAll() }.onFailure { android.util.Log.e("Mower", "退出前恢复游戏声音失败", it) }
         runCatching { cancelUnlockRecording() }
         runCatching { stopVirtualDisplay() }
@@ -182,11 +256,12 @@ class BackgroundGameService : RemoteService.Stub() {
     }
     override fun startVirtualDisplay() = BackgroundDisplay.start()
     @Synchronized override fun stopVirtualDisplay() {
+        staleFrames = StaleFrameGuard()
         try { audio.restoreAll() }
         finally {
             try {
                 com.aliothmoon.maameow.remote.internal.GameFpsMonitor.stop()
-                maa.stop()
+                if (workerMode == true) worker.close() else maa.stop()
             } finally {
                 try { InputControlUtils.cancel(BackgroundDisplay.getDisplayId()) }
                 finally { BackgroundDisplay.stop() }

@@ -16,6 +16,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Credentials never enter Mower configuration, exports, logs or HTTP responses. */
 class UnlockSettings(context: Context) {
+    private val system = AndroidSystemSettings(context)
     private val prefs = context.getSharedPreferences("android-unlock", 0)
     private val directory = File(context.noBackupFilesDir, "unlock")
     val kind: String get() = prefs.getString("kind", "swipe") ?: "swipe"
@@ -68,7 +69,9 @@ class UnlockSettings(context: Context) {
         val credential = when (selected) { "gesture" -> read("gesture"); "pin" -> read("pin"); else -> "" }
         if (selected == "gesture" && credential.isBlank()) return WakeUnlockResult.GESTURE_EMPTY
         if (selected == "pin" && credential.isBlank()) return WakeUnlockResult.CREDENTIAL_REQUIRED
-        return service.unlockPhone(selected, credential, test)
+        return if (VendorSettings.huaweiOrHonor && system.enabled("proximity_guard")) {
+            service.unlockWithProximityGuard(selected, credential, test)
+        } else service.unlockPhone(selected, credential, test)
     }
     companion object {
         private const val KEY_ALIAS = "mower-unlock-v1"

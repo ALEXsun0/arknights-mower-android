@@ -1,3 +1,4 @@
+#include "worker_channel.h"
 #include <unistd.h>
 #include "bridge_input.h"
 
@@ -133,6 +134,7 @@ static JNIEnv *GetJNIEnv() {
 }
 
 BRIDGE_API int DispatchInputMessage(MethodParam param) {
+    if (worker::enabled()) return worker::input(param);
     LOGD("DispatchInputMessage: method=%d display_id=%d", param.method, param.display_id);
 
     auto *env = GetJNIEnv();

@@ -4,6 +4,7 @@
 #include "bridge_internal.h"
 
 #include <android/hardware_buffer.h>
+#include <string>
 
 typedef enum {
     FRAME_STATE_FREE = 0,
@@ -21,13 +22,18 @@ typedef struct {
     int index;
 } FrameBuffer;
 
+std::string FrameGeometryDiagnostics();
+
+bool PublishBlackFrame(int64_t frameId);
+
 void InitFrameBuffers(int width, int height);
 
 void ReleaseFrameBuffers();
 
 enum class FrameWriteResult { Written, Busy, Invalid };
 
-FrameWriteResult WriteHardwareBufferToFrame(AHardwareBuffer *buffer);
+FrameWriteResult WriteHardwareBufferToFrame(AHardwareBuffer *buffer, int64_t frameId,
+                                            int32_t imageWidth, int32_t imageHeight);
 
 jobject CreateFrameBufferBitmap(JNIEnv *env);
 

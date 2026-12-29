@@ -51,6 +51,8 @@ class MaaCoreReloadTest {
         var loaded = ""
         var stopOk = true
         var duringStart: () -> Unit = {}
+        var duringConnect: () -> Unit = {}
+        var lost = false
         var duringAudioCheck: () -> Unit = {}
         var running = false
         var gameAlive = false
@@ -73,13 +75,20 @@ class MaaCoreReloadTest {
                     val request = JSONObject(args!![0] as String)
                     val result: Any = when (request.getString("method")) {
                         "maa_status" -> JSONObject().put("component_hash", loaded).put("running", running)
+                            .put("worker_lost", lost)
                             .put("version", if (loaded.isEmpty()) "unloaded" else "v6.$generation")
                         "maa_prepare" -> {
                             check(!failMaaPrepare) { "MAA Android 控制器连接失败" }
                             events += "load:$generation"
                             loaded = installed
                             if (invalidateDuringMaaPrepare) displayValid = false
-                            "v6.$generation"
+                            generation
+                        }
+                        "maa_connect_result" -> {
+                            duringConnect()
+                            lost = false
+                            assertEquals(generation, request.getJSONObject("params").getInt("id"))
+                            true
                         }
                         "maa_start" -> { duringStart(); events += "start"; running = true; true }
                         "maa_stop" -> { if (stopOk) running = false; stopOk }
@@ -197,6 +206,54 @@ class MaaCoreReloadTest {
         assertTrue(motion(JSONObject("""{"kind":"UP","points":[[120,220]]}""")))
         assertEquals(listOf("touchDown:100, 200, 0", "touchMove:110, 210, 0",
             "touchMove:120, 220, 0", "touchUp:120, 220, 0"), events)
+    }
+
+    @Test fun workerRecoveryRetainsDisplayAndNeverAppliesPendingUpdateOrReplaysTasks() {
+        prepareOld()
+        MowerService.active = true
+        try {
+            current.lost = true
+            assertFalse(call("status").getJSONObject("result").getBoolean("prepared"))
+            for (flag in listOf("manual", "preview", "unlock", "stop", "running", "asleep")) {
+                MowerService.manual = flag == "manual"
+                MowerService.previewing = flag == "preview"
+                MowerService.unlocking = flag == "unlock"
+                MowerService.stopping = flag == "stop"
+                current.running = flag == "running"
+                current.displayState = if (flag == "asleep") Display.STATE_OFF else Display.STATE_ON
+                bridge.recoverWorkerIfLost()
+                assertTrue(events.isEmpty())
+            }
+            current.displayState = Display.STATE_ON
+            connectFailure = true
+            bridge.recoverWorkerIfLost()
+            assertEquals(listOf("load:1"), events)
+            assertEquals(oldHash, current.loaded)
+            assertEquals(11, current.displayId)
+            assertTrue(call("status").getJSONObject("result").getBoolean("prepared"))
+            current.lost = true
+            bridge.recoverWorkerIfLost()
+            assertEquals(listOf("load:1"), events)
+        } finally { MowerService.active = false }
+    }
+
+    @Test fun lateConnectDoesNotPublishAfterStopOrServiceReplacement() {
+        current.duringConnect = { MowerService.stopping = true }
+        assertFalse(call("prepare").getBoolean("ok"))
+        MowerService.stopping = false
+        assertFalse(call("status").getJSONObject("result").getBoolean("prepared"))
+        current.duringConnect = { current = Backend(2) }
+        assertFalse(call("prepare").getBoolean("ok"))
+        assertFalse(call("status").getJSONObject("result").getBoolean("prepared"))
+        assertTrue(call("prepare").getBoolean("ok"))
+    }
+
+    @Test fun serviceReplacementDuringReloadDoesNotRetireTheNewProcess() {
+        prepareOld()
+        current.duringAudioCheck = { current = Backend(2) }
+        assertFalse(call("maa_reload").getBoolean("ok"))
+        assertTrue(events.isEmpty())
+        assertFalse(call("status").getJSONObject("result").getBoolean("prepared"))
     }
 
     @Test fun launchAfterIdleReconnectsSleepingDisplayBeforeStartingGame() {

@@ -3,6 +3,9 @@ package com.aliothmoon.maameow.mower
 import android.app.Application
 import android.os.PowerManager
 import android.view.Display
+import com.aliothmoon.maameow.RemoteService
+import java.io.File
+import java.lang.reflect.Proxy
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -65,6 +68,31 @@ class MowerRuntimeMonitorTest {
             .apply { isAccessible = true }.invoke(bridge, method, params)
 
     private fun tick(status: String) { state = status; monitor.tick() }
+
+    @Test fun diagnosticLogIncludesEachActiveSampleAndCoalescesIdleSamples() {
+        var running = true
+        val backend = Proxy.newProxyInstance(RemoteService::class.java.classLoader,
+            arrayOf(RemoteService::class.java)) { _, method, _ ->
+            check(method.name == "systemRpc")
+            val game = JSONObject().put("maa_running", running).put("maa_version", "test-core")
+                .put("frame_count", 12).put("capture", "published=11 age_ms=40 fallbacks=1")
+                .put("touch", "uptime_ms=901 down_ms=890 up_ms=900 rejected=0")
+                .put("unrelated", "private-value")
+            JSONObject().put("ok", true).put("result", game).toString()
+        } as RemoteService
+        val log = File(context.filesDir, "python.log")
+        val offset = log.length().toInt()
+        bridge.close()
+        bridge = MowerBridge(context, "test-token", currentService = { backend })
+        MowerService.engine = bridge
+        repeat(2) { tick("stopped") }
+        running = false
+        repeat(2) { tick("stopped") }
+        val lines = log.readText().drop(offset).lines().filter { "后台显示状态" in it }
+        assertEquals(3, lines.size)
+        assertTrue(lines.all { "maa=test-core" in it && "frame_count=12 published=11 age_ms=40" in it &&
+            "fallbacks=1" in it && "down_ms=890 up_ms=900" in it && "private-value" !in it })
+    }
 
     @Test fun initiallyLitPhoneIsPreservedEvenIfFirstWorkingPollIsAfterScreenTimeout() {
         power.setIsInteractive(true)

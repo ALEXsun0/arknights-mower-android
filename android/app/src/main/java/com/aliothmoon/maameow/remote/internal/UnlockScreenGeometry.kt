@@ -18,9 +18,10 @@ internal fun awaitStableScreenGeometry(
     read: () -> ScreenGeometry,
     now: () -> Long,
     sleep: (Long) -> Unit,
+    settleMs: Long = 800L,
 ): ScreenGeometry? {
-    val deadline = now() + 3_000L
-    sleep(800L)
+    sleep(settleMs)
+    val deadline = now() + 2_200L
     var candidate = read()
     var since = now()
     while (now() < deadline) {
