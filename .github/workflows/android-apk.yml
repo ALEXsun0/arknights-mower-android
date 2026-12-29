@@ -4,16 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       mower_channel:
-        description: 'Bundled Mower channel (dev publishes only when manually requested)'
+        description: 'Build directly from the upstream alpha branch'
         type: choice
-        options: [alpha, beta, dev]
+        options: [alpha]
         default: alpha
       publish:
         description: 'Build and publish a complete release using the selected Mower channel and latest beta-channel MAA'
         type: boolean
         default: false
-  repository_dispatch:
-    types: [mower-release]
+
 
 permissions:
   contents: read
@@ -25,13 +24,57 @@ concurrency:
 jobs:
   snapshot:
     name: Resolve pinned upstream components
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
       changed: ${{ steps.plan.outputs.changed }}
       tag: ${{ steps.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ArkMowers/arknights-mower
+          ref: alpha
+          path: mower
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mower/ui/package-lock.json
+      - name: Pin alpha and inject version
+        working-directory: mower
+        run: |
+          revision=$(git rev-parse HEAD)
+          base=$(sed -nE 's/^__version__ = "([0-9]+[.][0-9]+[.][0-9]+-alpha[.][0-9]+)"$/\1/p' arknights_mower/__init__.py)
+          test -n "$base"
+          version="$base.g${revision:0:8}"
+          echo "SOURCE_SHA=$revision" >> "$GITHUB_ENV"
+          echo "SOURCE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Mower alpha $version ($revision)"
+          python scripts/inject_version.py "$version"
+      - name: Build alpha WebUI
+        working-directory: mower/ui
+        run: npm ci && npm run build
+      - name: Build and verify Android ARM64 snapshot
+        working-directory: mower
+        run: |
+          python scripts/build_android_runtime.py
+          python scripts/package_android.py "$SOURCE_VERSION"
+          archive="dist/arknights-mower_${SOURCE_VERSION}_android_arm64.zip"
+          python scripts/check_android_package.py "$archive" --version "$SOURCE_VERSION" --revision "$SOURCE_SHA"
+          mkdir -p ../artifacts
+          cp "$archive" ../artifacts/upstream-mower.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alpha-source-${{ github.run_id }}
+          path: artifacts/upstream-mower.zip
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
       - name: Pin release assets and Python content version
         id: plan
         env:
@@ -41,6 +84,7 @@ jobs:
           PUBLISH: ${{ inputs.publish || false }}
           MOWER_CHANNEL: ${{ inputs.mower_channel || 'alpha' }}
         run: |
+          test "$MOWER_CHANNEL" = alpha && test -n "$SOURCE_SHA" || exit 1
           args=(--mower-channel "$MOWER_CHANNEL")
           if [[ "$EVENT" == repository_dispatch || "$PUBLISH" == true ]]; then args+=(--publish); fi
           if [[ "$PUBLISH" == true ]]; then args+=(--force); fi
@@ -62,6 +106,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: distribution-${{ github.run_id }}
+          path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: alpha-source-${{ github.run_id }}
           path: artifacts
       - name: Apply pinned upstream components
         run: python3 scripts/prepare_distribution.py apply
@@ -150,6 +198,20 @@ jobs:
               if actual != expected:
                   raise SystemExit(f'{name}: checksum mismatch')
           PY
+      - name: Confirm the packaged Mower revision
+        run: |
+          python3 - <<'PY'
+          import json, lzma, shutil, tempfile, zipfile
+          from pathlib import Path
+          mower = json.loads(Path('artifacts/distribution.json').read_text())['bundled']['mower']
+          with lzma.open('android/app/src/main/assets/python-runtime.zip.xz') as src, tempfile.TemporaryFile() as tmp:
+              shutil.copyfileobj(src, tmp)
+              with zipfile.ZipFile(tmp) as archive:
+                  revision = archive.read('mower/arknights_mower/utils/git_revision').decode().strip()
+                  if revision != mower['revision']:
+                      raise ValueError('Embedded alpha revision differs from source checkout')
+                  print('Verified Mower alpha', revision)
+          PY
       - name: Prepare PRoot binaries
         run: python3 scripts/prepare_engine_assets.py
       - name: Restore stable development signing key
@@ -234,4 +296,6 @@ jobs:
           test "$(find . -maxdepth 1 -name 'mower-maa-python-*.zip' | wc -l)" -eq 1
           test -f android-release.json
           cd ..
+          pinned=$(jq -r .bundled.mower.revision release-assets/distribution.json)
+          test "$pinned" = "$(gh api repos/ArkMowers/arknights-mower/commits/alpha --jq .sha)"
           python3 scripts/publish_distribution.py --directory release-assets --tag "$RELEASE_TAG"

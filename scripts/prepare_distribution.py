@@ -27,6 +27,29 @@ def adapter_metadata(code, baseline, previous, tag, mower, maa):
             'compatibility':{'since_android':tag,'mower_from':mower,'maa_from':maa,'until_android':None}}
 
 
+def source_snapshot():
+    revision = os.environ['SOURCE_SHA']
+    version = os.environ['SOURCE_VERSION']
+    if not re.fullmatch(r'[a-f0-9]{40}', revision) or not version.endswith('.g' + revision[:8]):
+        raise ValueError('Invalid alpha revision')
+    package = ROOT/'artifacts/upstream-mower.zip'
+    with zipfile.ZipFile(package) as archive:
+        info = json.loads(archive.read('mower-android.json'))
+        if info['version'] != version or info['revision'] != revision or info['format'] != 2:
+            raise ValueError('Unexpected alpha snapshot')
+    return {'tag': 'v' + version, 'source': 'alpha', 'repository': MOWER_REPO, 'revision': revision,
+            'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}
+
+
+def mower_archive(state):
+    path = ROOT/'artifacts/upstream-mower.zip'
+    if state['source'] == 'alpha':
+        if hashlib.sha256(path.read_bytes()).hexdigest() != state['sha256']:
+            raise ValueError('Alpha snapshot digest mismatch')
+        return path
+    return download(state['asset'], path)
+
+
 def plan(publish=False, force=False, mower_channel='alpha'):
     if mower_channel not in ('alpha', 'beta', 'dev'):
         raise ValueError('Unknown Mower channel')
@@ -34,7 +57,10 @@ def plan(publish=False, force=False, mower_channel='alpha'):
         raise ValueError('Development APKs require a manual workflow_dispatch')
     baseline = json.loads((ROOT/'scripts/bundled-release.json').read_text())
     dispatched = os.environ.get('GITHUB_EVENT_NAME') == 'repository_dispatch'
-    if dispatched:
+    source = mower_channel == 'alpha' and not dispatched and os.environ.get('SOURCE_SHA')
+    if source:
+        mower = {'tag_name': 'v' + os.environ['SOURCE_VERSION']}
+    elif dispatched:
         mower = mower_release_by_tag(os.environ.get('MOWER_RELEASE_TAG', ''))
         mower_channel = 'beta'
     elif mower_channel == 'beta':
@@ -43,7 +69,9 @@ def plan(publish=False, force=False, mower_channel='alpha'):
         mower = nightly_release()
     # Prefer an official update archive even if this tag was once bundled locally.
     mower_asset_name = f"arknights-mower_{mower['tag_name'].removeprefix('v')}_android_arm64.zip"
-    if any(a['name'] == mower_asset_name for a in mower.get('assets', [])):
+    if source:
+        mower_state = source_snapshot()
+    elif any(a['name'] == mower_asset_name for a in mower.get('assets', [])):
         component = asset(mower, mower_asset_name)
         mower_state = {'tag':mower['tag_name'], 'source':'release', 'asset':component}
         if mower_channel in ('alpha', 'dev'): mower_state['repository'] = 'ArkMowers/MowerRelease'
@@ -100,8 +128,8 @@ def plan(publish=False, force=False, mower_channel='alpha'):
     changed = any(old_bundled.get(k, {}).get('tag') != bundled[k]['tag'] for k in ('mower', 'maa'))
     changed |= adapter['sha256'] != previous.get('maa_python', {}).get('sha256')
     dependencies = None
-    if mower_state['source'] == 'release':
-        package = download(mower_state['asset'], ROOT/'artifacts/upstream-mower.zip')
+    if mower_state['source'] in ('release', 'alpha'):
+        package = mower_archive(mower_state)
         with zipfile.ZipFile(package) as archive:
             manifest = json.loads(archive.read('mower-android.json'))
             if expected_revision and not manifest.get('revision', '').startswith(expected_revision):
@@ -143,8 +171,8 @@ def apply(metadata_only=False):
     upstream['maa'].update(asset=item['name'],sha256=lock['sha256'])
     upstream_runtime = ROOT/'artifacts/upstream-python-runtime.zip.xz'
     upstream_runtime.unlink(missing_ok=True)
-    if mower['source'] == 'release':
-        package = download(mower['asset'], ROOT/'artifacts/upstream-mower.zip')
+    if mower['source'] in ('release', 'alpha'):
+        package = mower_archive(mower)
         sys.path.insert(0,str(ROOT/'runtime'))
         from mower_android.mower_package import inspect
         meta = inspect(package, apk_code=data['version_code'])
@@ -167,7 +195,7 @@ def apply(metadata_only=False):
                 target = runtime/entry.filename.removeprefix('mower/')
                 target.parent.mkdir(parents=True,exist_ok=True); target.write_bytes(archive.read(entry))
         shutil.copy2(runtime/'requirements.txt', runtime/'requirements.in')
-        upstream['mower'] = {'url':f'https://github.com/{mower.get("repository", MOWER_REPO)}','commit':meta['revision'],'release':mower['tag'],'source':'official Android release package'}
+        upstream['mower'] = {'url':f'https://github.com/{mower.get("repository", MOWER_REPO)}','commit':meta['revision'],'release':mower['tag'],'source':'alpha source snapshot' if mower['source'] == 'alpha' else 'official Android release package'}
     (ROOT/'UPSTREAM.json').write_text(json.dumps(upstream,indent=2)+'\n')
 
 
