@@ -166,6 +166,9 @@ def apply(metadata_only=False):
     host_file.parent.mkdir(parents=True, exist_ok=True)
     host_file.write_text(json.dumps(build_info)+'\n')
     if metadata_only: return
+    if data['bundled']['mower']['source'] == 'alpha':
+        # Reuse the verified asset transport, including bounded retries for CDN errors.
+        download(item, ROOT/'artifacts'/item['name'])
     mower = data['bundled']['mower']
     upstream = json.loads((ROOT/'UPSTREAM.json').read_text())
     upstream['maa'].update(asset=item['name'],sha256=lock['sha256'])
