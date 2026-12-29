@@ -32,6 +32,13 @@ class AndroidMaaCore {
             while (events.size > 4096) events.removeFirst()
         }
     }
+    fun useInstalled(hash: String) {
+        require(hash.matches(Regex("[a-f0-9]{64}")))
+        val component = File(root, hash)
+        check(loaded == null && File(component, ".ready").isFile) { "MAA 组件尚未安装" }
+        installed = component
+    }
+
     @Synchronized fun install(fd: ParcelFileDescriptor, hash: String): Boolean {
         require(hash.matches(Regex("[a-f0-9]{64}")))
         check(loaded == null || loaded == hash) { "MAA 已更新，请停止并重新启动服务" }

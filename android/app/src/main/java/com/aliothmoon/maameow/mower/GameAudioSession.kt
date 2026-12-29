@@ -1,10 +1,11 @@
 package com.aliothmoon.maameow.mower
 
 /** 主进程死亡时，提权进程仍持有自己修改前的声音状态。 */
-class GameAudioSession(
+internal class GameAudioSession(
     private val read: (String) -> String,
     private val write: (String, String) -> Unit,
     private val journal: ((Map<String, String>) -> Unit)? = null,
+    private val players: PlayerMute? = null,
 ) {
     private val originals = linkedMapOf<String, String>()
 
@@ -19,15 +20,29 @@ class GameAudioSession(
             if (original != "ignore") originals[packageName] = original
         }
         if (mode == "ignore") journal?.invoke(originals)
-        write(packageName, mode)
-        val actual = read(packageName)
-        check(actual == mode) { "游戏声音权限修改未生效" }
+        if (players?.pending(packageName) == true) {
+            if (mode == "ignore" && players.active(packageName)) return mode
+            players.restore(packageName)
+            if (mode != "ignore" && read(packageName) != "ignore") {
+                originals.remove(packageName)
+                journal?.invoke(originals)
+                return mode
+            }
+        }
+        try {
+            write(packageName, mode)
+            check(read(packageName) == mode) { "游戏声音权限修改未生效" }
+        } catch (e: Exception) {
+            if (mode != "ignore" || players == null || packageName !in originals) throw e
+            if (read(packageName) != "ignore") players.mute(packageName)
+        }
         if (mode != "ignore" && originals.remove(packageName) != null) journal?.invoke(originals)
-        return actual
+        return mode
     }
 
     @Synchronized fun restoreAll() {
         var failure: Exception? = null
+        try { players?.restoreAll() } catch (error: Exception) { failure = error }
         for ((pkg, original) in originals.toMap()) {
             try {
                 // 外部的新设置不由自动清理覆盖；手动恢复另行处理残留静音。

@@ -75,6 +75,24 @@
         "e4c37b08751ab0656cf8823879160afdb0806f59": "Report primary display power separately from interactivity in existing diagnostics."
       }
     },
+    "android_worker_proximity": {
+      "version": "v0.31.0-beta.1",
+      "source_commit": "189c3afe28cbd94ef922acc927f4351675536c38",
+      "license": "AGPL-3.0",
+      "references": [
+        "core/CoreWorkerManager.kt",
+        "remote/worker/WorkerCoreService.kt",
+        "native/worker/maaworker/frame_bridge.cpp",
+        "native/meowlog/meowlog.cpp",
+        "remote/internal/TouchDisableModeGuard.kt",
+        "remote/internal/StaleFrameGuard.kt",
+        "remote/internal/StaleFrameDetector.kt",
+        "remote/internal/GameAudioMuteController.kt",
+        "remote/internal/PlayerVolumeFallback.kt",
+        "native/worker/proxy/crash_guard.cpp"
+      ],
+      "adaptations": "Optional app_process worker with Mower's existing core API, shared frames and display-bound input. Limit recovery attempts and discard interrupted task queues. Adjust logging within the shell process. Journal temporary touch_disable_mode changes during wake and unlock. Detect stale frames during existing monitor samples. Fall back to per-UID playback control. Read filtered debuggerd frames after process exit without installing signal handlers. Keep Mower scheduling and wake protection unchanged."
+    },
     "android_host_0_31_0_beta_1": {
       "version": "v0.31.0-beta.1",
       "source_commit": "189c3afe28cbd94ef922acc927f4351675536c38",

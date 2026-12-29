@@ -171,9 +171,30 @@ int main() {
     send(17);
     UnlockPixels(readFrame(17));
     assert(!g_capturer->fallbackUntil);
+    auto held = readFrame(17);
+    const auto id = GetFrameCount();
+    assert(!ClearStaleFrame(id));
+    g_capturer->publishedAt -= std::chrono::seconds(1);
+    assert(ClearStaleFrame(id));
+    assert(static_cast<uint8_t *>(held.data)[2] == 17);
+    UnlockPixels(held);
+    UnlockPixels(readFrame(0));
     send(18);
+    assert(!ClearStaleFrame(id));
+    UnlockPixels(readFrame(18));
     send(19);
+    g_capturer->pending.arrived -= std::chrono::seconds(1);
+    assert(ClearStaleFrame(GetFrameCount()));
+    UnlockPixels(readFrame(0));
     ReleaseNativeCapturer(nullptr);
+    assert(!ClearStaleFrame(id));
     assert(released == 20 && CaptureDiagnostics().empty());
     assert(!GetLockedPixels().data);
+}
+
+// This executable exercises the in-process path. The transport has its own socketpair test.
+namespace worker {
+bool enabled() { return false; }
+FrameInfo capture() { std::abort(); }
+int release(FrameInfo) { std::abort(); }
 }

@@ -1,3 +1,4 @@
+#include "worker_channel.h"
 #include "bridge_frame_buffer.h"
 #include "bridge_capture.h"
 
@@ -96,6 +97,15 @@ static FrameBuffer *AcquireWriteBuffer() {
         return candidate;
     }
     return nullptr;
+}
+
+bool PublishBlackFrame(int64_t frameId) {
+    auto *buf = AcquireWriteBuffer();
+    if (!buf) return false;
+    std::memset(buf->bgr_data, 0, buf->bgr_size);
+    buf->frame_count = frameId;
+    CommitWriteBuffer(buf);
+    return true;
 }
 
 static const FrameBuffer *LockCurrentFrame() {
@@ -261,6 +271,7 @@ FrameWriteResult WriteHardwareBufferToFrame(AHardwareBuffer *buffer, int64_t fra
 }
 
 BRIDGE_API FrameInfo GetLockedPixels() {
+    if (worker::enabled()) return worker::capture();
     FrameInfo result = {0};
     std::lock_guard<std::mutex> lock(g_callbackMutex);
     if (!PrepareFrameForReadLocked()) return result;
@@ -284,6 +295,7 @@ BRIDGE_API FrameInfo GetLockedPixels() {
 }
 
 BRIDGE_API int UnlockPixels(FrameInfo info) {
+    if (worker::enabled()) return worker::release(info);
     if (info.frame_ref) {
         UnlockFrame(reinterpret_cast<const FrameBuffer *>(info.frame_ref));
     }

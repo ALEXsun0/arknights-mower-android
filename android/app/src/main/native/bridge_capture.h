@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 
+bool ClearStaleFrame(int64_t expected);
 std::string CaptureDiagnostics();
 
 using ImagePtr = std::shared_ptr<AImage>;

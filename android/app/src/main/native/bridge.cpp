@@ -3,6 +3,25 @@
 #include "bridge_input.h"
 #include "bridge_internal.h"
 #include "bridge_preview.h"
+#include <dlfcn.h>
+#include <unistd.h>
+
+void serveMaaWorker(JNIEnv *, jclass, jint, jint);
+jboolean attachMaaWorker(JNIEnv *, jclass, jint);
+
+// Some ROMs discard INFO before it reaches logcat. Only change this shell process.
+static void configureBridgeLogging() {
+    if (getuid() != 2000) return;
+    using IsLoggable = int (*)(int, const char *, int);
+    auto loggable = reinterpret_cast<IsLoggable>(dlsym(RTLD_DEFAULT, "__android_log_is_loggable"));
+    if (!loggable) return;
+    if (loggable(ANDROID_LOG_INFO, LOG_TAG, ANDROID_LOG_VERBOSE) &&
+        loggable(ANDROID_LOG_INFO, "Mower", ANDROID_LOG_VERBOSE) &&
+        loggable(ANDROID_LOG_INFO, "MaaCore", ANDROID_LOG_VERBOSE)) return;
+    using SetPriority = int32_t (*)(int32_t);
+    auto setPriority = reinterpret_cast<SetPriority>(dlsym(RTLD_DEFAULT, "__android_log_set_minimum_priority"));
+    if (setPriority) setPriority(ANDROID_LOG_INFO);
+}
 
 static jstring ping(JNIEnv *env, jclass clazz) {
     (void) clazz;
@@ -35,6 +54,10 @@ static void nativeReleaseNativeCapturer(JNIEnv *env, jclass clazz) {
     ReleaseNativeCapturer(env);
 }
 
+static jboolean nativeClearStaleFrame(JNIEnv *, jclass, jlong expected) {
+    return ClearStaleFrame(expected);
+}
+
 static jlong nativeGetFrameCount(JNIEnv *env, jclass clazz) {
     (void) env;
     (void) clazz;
@@ -50,6 +73,8 @@ static void nativeSetPip(JNIEnv *, jclass, jboolean pip) {
 }
 
 static JNINativeMethod gMethods[] = {
+        {"serveMaaWorker", "(II)V", reinterpret_cast<void *>(serveMaaWorker)},
+        {"attachMaaWorker", "(I)Z", reinterpret_cast<void *>(attachMaaWorker)},
         {"captureDiagnostics", "()Ljava/lang/String;", reinterpret_cast<void *>(nativeCaptureDiagnostics)},
         {"setPreviewPip", "(Z)V", reinterpret_cast<void *>(nativeSetPip)},
         {"ping",                  "()Ljava/lang/String;",        reinterpret_cast<void *>(ping)},
@@ -58,6 +83,7 @@ static JNINativeMethod gMethods[] = {
         {"shutdownPreview",       "()V",                         reinterpret_cast<void *>(nativeShutdownPreview)},
         {"setPreviewSurface",     "(Ljava/lang/Object;)V",       reinterpret_cast<void *>(nativeSetPreviewSurface)},
         {"getFrameBufferBitmap",  "()Landroid/graphics/Bitmap;", reinterpret_cast<void *>(nativeGetFrameBufferBitmap)},
+        {"clearStaleFrame", "(J)Z", reinterpret_cast<void *>(nativeClearStaleFrame)},
         {"getFrameCount",         "()J",                         reinterpret_cast<void *>(nativeGetFrameCount)},
 };
 
@@ -66,6 +92,7 @@ static constexpr char kDriverClass[] = "com/aliothmoon/maameow/maa/DriverClass";
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void) reserved;
+    configureBridgeLogging();
 
     JNIEnv *env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK || !env) {

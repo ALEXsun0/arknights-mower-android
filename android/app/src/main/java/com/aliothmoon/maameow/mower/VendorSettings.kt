@@ -7,6 +7,9 @@ import android.os.Build
 import android.provider.Settings
 
 internal object VendorSettings {
+    val huaweiOrHonor get() = listOf(Build.MANUFACTURER, Build.BRAND).any {
+        it.equals("huawei", true) || it.equals("honor", true)
+    }
     val xiaomi get() = Build.MANUFACTURER.equals("xiaomi", true) ||
         Build.BRAND.lowercase() in setOf("xiaomi", "redmi", "poco")
 

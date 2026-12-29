@@ -28,7 +28,10 @@ public class NativeBridgeLib {
 
     public static native void releaseNativeCapturer();
 
+    public static native boolean clearStaleFrame(long expected);
     public static native String captureDiagnostics();
+    public static native void serveMaaWorker(int socket, int display);
+    public static native boolean attachMaaWorker(int socket);
 
     public static native void shutdownPreview();
     public static native void setPreviewPip(boolean pip);

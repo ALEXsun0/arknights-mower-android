@@ -11,6 +11,7 @@ import org.json.JSONObject
 internal class RecoveryJournal(private val dir: File) : AutoCloseable {
     private var lease: FileLock? = null
     private val owner = File(dir, "owner")
+    private val proximityFile = File(dir, "proximity.json")
     private val saved = File(dir, "audio.json")
 
     fun claim(pid: Int, previous: Int? = null): Boolean {
@@ -33,6 +34,55 @@ internal class RecoveryJournal(private val dir: File) : AutoCloseable {
             temp.outputStream().use { it.write(value.toByteArray()); it.fd.sync() }
             Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally { temp.delete() }
+    }
+
+    fun rememberHost(pid: Int): Int? {
+        check(lease?.isValid == true)
+        val host = File(dir, "last-host")
+        val previous = if (host.isFile) host.readText().toIntOrNull() else null
+        store(host, pid.toString())
+        return previous
+    }
+
+    fun saveProximity(state: Pair<Int, String>?) {
+        check(lease?.isValid == true)
+        if (state == null) {
+            Files.deleteIfExists(proximityFile.toPath())
+            return
+        }
+        val (user, value) = state
+        require(user >= 0 && value in setOf("1", "null"))
+        store(proximityFile, JSONObject().put("user", user).put("value", value).toString())
+    }
+
+    fun proximity(): Pair<Int, String>? {
+        check(lease?.isValid == true)
+        if (!proximityFile.exists()) return null
+        val state = JSONObject(proximityFile.readText())
+        val user = state.getInt("user")
+        val value = state.getString("value")
+        require(user >= 0 && value in setOf("1", "null"))
+        return user to value
+    }
+
+    private val playerFile = File(dir, "players.json")
+    fun savePlayers(records: Map<String, Pair<Int, Int>>) {
+        check(lease?.isValid == true)
+        val data = JSONObject()
+        records.forEach { (pkg, value) ->
+            data.put(pkg, JSONObject().put("uid", value.first).put("boot", value.second))
+        }
+        store(playerFile, data.toString())
+    }
+
+    fun players(): Map<String, Pair<Int, Int>> {
+        check(lease?.isValid == true)
+        if (!playerFile.exists()) return emptyMap()
+        val data = JSONObject(playerFile.readText())
+        return data.keys().asSequence().associateWith { pkg ->
+            val record = data.getJSONObject(pkg)
+            record.getInt("uid") to record.getInt("boot")
+        }.filterValues { it.first in 10000..99999 && it.second >= 0 }
     }
 
     fun saveAudio(modes: Map<String, String>) {

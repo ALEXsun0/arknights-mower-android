@@ -24,6 +24,8 @@ typedef struct {
 
 std::string FrameGeometryDiagnostics();
 
+bool PublishBlackFrame(int64_t frameId);
+
 void InitFrameBuffers(int width, int height);
 
 void ReleaseFrameBuffers();

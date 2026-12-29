@@ -16,6 +16,8 @@ endif ()
 
 add_library(bridge SHARED
         bridge.cpp
+        worker_android.cpp
+        worker_channel.cpp
         bridge.h
         bridge_internal.h
         bridge_frame_buffer.h
@@ -38,7 +40,7 @@ option(ENABLE_FRAME_TIMING "Enable per-frame timing logs" OFF)
 if (ENABLE_FRAME_TIMING)
     target_compile_definitions(bridge PRIVATE ENABLE_FRAME_TIMING)
 endif ()
-target_link_libraries(bridge log android jnigraphics mediandk EGL GLESv2)
+target_link_libraries(bridge log dl android jnigraphics mediandk EGL GLESv2)
 
 add_executable(launcher launcher.c)
 set_target_properties(launcher PROPERTIES OUTPUT_NAME "liblauncher" SUFFIX ".so")

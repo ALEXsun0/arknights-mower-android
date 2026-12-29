@@ -57,14 +57,14 @@ internal class MaaConnection {
 internal fun awaitMaaConnection(
     active: () -> Boolean,
     clock: () -> Long = android.os.SystemClock::elapsedRealtime,
-    await: (Long) -> Boolean,
+    await: (Long, Boolean) -> Boolean,
 ) {
     val deadline = clock() + MaaConnection.TIMEOUT_MS
     while (true) {
         check(active()) { "后台服务已切换或正在停止，已取消 MAA 连接" }
         val remaining = deadline - clock()
         check(remaining > 0) { "MAA Android 控制器连接超时，请停止并重新启动后台服务" }
-        val connected = await(minOf(remaining, MaaConnection.POLL_MS))
+        val connected = await(minOf(remaining, MaaConnection.POLL_MS), remaining <= MaaConnection.POLL_MS)
         check(active()) { "后台服务已切换或正在停止，已取消 MAA 连接" }
         if (connected && clock() <= deadline) return
     }

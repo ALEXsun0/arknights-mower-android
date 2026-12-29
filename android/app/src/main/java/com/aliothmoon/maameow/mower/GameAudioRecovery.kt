@@ -21,9 +21,10 @@ class GameAudioRecovery(context: Context) {
         var failure: Exception? = null
         for ((pkg, value) in ledger.all) {
             try {
-                val current = call(service, "audio_get", pkg).getString("mode")
+                val state = call(service, "audio_get", pkg)
+                val current = state.getString("mode")
                 val target = restoredGameAudioMode(value as String)
-                if (current == "ignore" || (current == "default" && target == "allow")) {
+                if (state.optBoolean("player_pending") || current == "ignore" || (current == "default" && target == "allow")) {
                     val restored = call(service, "audio_set", pkg, target)
                     check(restored.getString("mode") == target) { "游戏声音恢复未生效，可在设置页重试" }
                 }

@@ -64,16 +64,16 @@ class MaaConnectionTest {
 
     @Test fun slowConnectionUsesOneBudgetAndStopsOnCancellation() {
         var now = 0L
-        awaitMaaConnection({ true }, { now }) { now += it; now >= 3800 }
+        awaitMaaConnection({ true }, { now }) { ms, last -> assertFalse(last); now += ms; now >= 3800 }
         assertEquals(4500L, now)
         now = 0
         assertThrows(IllegalStateException::class.java) {
-            awaitMaaConnection({ true }, { now }) { now += it; false }
+            awaitMaaConnection({ true }, { now }) { ms, last -> now += ms; assertEquals(now == 9500L, last); false }
         }
         assertEquals(9500L, now)
         var active = true
         assertThrows(IllegalStateException::class.java) {
-            awaitMaaConnection({ active }, { now }) { active = false; true }
+            awaitMaaConnection({ active }, { now }) { _, _ -> active = false; true }
         }
     }
 }

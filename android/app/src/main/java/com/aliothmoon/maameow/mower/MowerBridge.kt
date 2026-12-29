@@ -42,6 +42,7 @@ class MowerBridge(private val context: Context, private val token: String,
             field = value
         }
     private val gameRecovery = GameRecoveryPolicy()
+    private val workerRecovery = GameRecoveryPolicy()
     private var nextGameProbe = 0L
     private var recoveredBinder: android.os.IBinder? = null
     private var systemError: String? = null
@@ -72,7 +73,8 @@ class MowerBridge(private val context: Context, private val token: String,
         }
         // Let the controller sample the panel before a separate wake can hide a cold start.
         val unlocking = dismiss && keyguard.isKeyguardLocked
-        if (unlocking) unlock() else system(s, "wake")
+        if (unlocking) unlock() else system(s, "wake",
+            JSONObject().put("proximity_guard", settings.enabled("proximity_guard")))
         for (i in 0 until 20) { if (power.isInteractive) break; Thread.sleep(100) }
         check(power.isInteractive) { "系统未唤醒屏幕" }
         if (!unlocking && dismiss && keyguard.isKeyguardLocked) unlock()
@@ -272,7 +274,8 @@ class MowerBridge(private val context: Context, private val token: String,
         val currentId = display.id
         val displayValid = usable(display)
         check(!MowerService.stopping) { "Mower 服务正在停止" }
-        if (sameService && requested == packageName && displayValid && currentId == displayId) return
+        if (sameService && requested == packageName && displayValid && currentId == displayId &&
+            setup?.coreState?.optBoolean("worker_lost") != true) return
 
         val replaceDisplay = !displayValid && (currentId > 0 || sameService)
         if (replaceDisplay || (sameService && currentId != displayId)) {
@@ -304,26 +307,12 @@ class MowerBridge(private val context: Context, private val token: String,
             }
             startedId
         }
-        fun active() = !closed && !MowerService.stopping && !takingControl.get() &&
-            currentService()?.asBinder() == current.asBinder() && current.asBinder().isBinderAlive
-        check(active()) { "后台服务已切换或正在停止，已取消 MAA 连接" }
-        val connected = JSONObject(current.maaRpc(JSONObject().put("method", "maa_prepare")
-            .put("params", JSONObject().put("bridge_library", java.io.File(context.applicationInfo.nativeLibraryDir, "libbridge.so").path)).toString()))
-        check(active()) { "后台服务已切换或正在停止，已取消 MAA 连接" }
-        check(connected.getBoolean("ok")) { connected.optString("error") }
-        val requestId = connected.getInt("result")
-        awaitMaaConnection(::active) { timeout ->
-            val params = JSONObject().put("id", requestId).put("timeout_ms", timeout)
-            val result = JSONObject(current.maaRpc(JSONObject().put("method", "maa_connect_result")
-                .put("params", params).toString()))
-            if (active()) check(result.getBoolean("ok")) { result.optString("error") }
-            result.optBoolean("result")
-        }
+        connectController(current)
         val confirmedDisplay = displayStatus(current)
         check(confirmedDisplay.id == targetId && usable(confirmedDisplay)) {
             "重新连接期间后台显示器已失效，请重试"
         }
-        check(active()) { "后台服务已切换或正在停止，已取消 MAA 连接" }
+        check(controllerActive(current)) { "后台服务已切换或正在停止，已取消 MAA 连接" }
         packageName = requested
         serviceBinder = current.asBinder()
         displayId = targetId
@@ -331,9 +320,54 @@ class MowerBridge(private val context: Context, private val token: String,
         prepared = true
     }
 
+    private fun controllerActive(current: RemoteService) = !closed && !MowerService.stopping &&
+        !takingControl.get() && currentService()?.asBinder() == current.asBinder() && current.asBinder().isBinderAlive
+
+    private fun connectController(current: RemoteService, recovering: Boolean = false) {
+        fun active() = controllerActive(current) && (!recovering || canRecoverWorker())
+        check(active()) { "后台服务已切换或正在停止，已取消 MAA 连接" }
+        val options = JSONObject().put("worker", settings.enabled("maa_worker"))
+            .put("bridge_library", java.io.File(context.applicationInfo.nativeLibraryDir, "libbridge.so").path)
+        val connected = JSONObject(current.maaRpc(JSONObject().put("method", "maa_prepare")
+            .put("params", options).toString()))
+        check(active()) { "后台服务已切换或正在停止，已取消 MAA 连接" }
+        check(connected.getBoolean("ok")) { connected.optString("error") }
+        val requestId = connected.getInt("result")
+        awaitMaaConnection(::active) { timeout, last ->
+            val params = JSONObject().put("id", requestId).put("timeout_ms", timeout).put("last_wait", last)
+            val result = JSONObject(current.maaRpc(JSONObject().put("method", "maa_connect_result")
+                .put("params", params).toString()))
+            if (active()) check(result.getBoolean("ok")) { result.optString("error") }
+            result.optBoolean("result")
+        }
+    }
+
+    private fun canRecoverWorker() = MowerService.active && !MowerService.manual &&
+        !MowerService.unlocking && !MowerService.previewing
+
+    @Synchronized internal fun recoverWorkerIfLost() {
+        val current = currentService() ?: return
+        if (!prepared || current.asBinder() != serviceBinder || !controllerActive(current) || !canRecoverWorker()) return
+        val status = JSONObject(current.maaRpc("{\"method\":\"maa_status\"}")).getJSONObject("result")
+        if (!status.optBoolean("worker_lost") || status.optBoolean("running")) return
+        val display = displayStatus(current)
+        if (display.id != displayId || !display.readyForGame) return
+        if (!workerRecovery.acquire(android.os.SystemClock.elapsedRealtime())) {
+            systemError = "MAA 独立进程短时间内反复退出，已限制自动重载"
+            return
+        }
+        // Do not call prepare() here. It can create a new service or apply a pending update.
+        connectController(current, recovering = true)
+        check(displayStatus(current).id == displayId && controllerActive(current))
+        AndroidSystemSettings.lastAction = "MAA 独立进程已重载，已中断的任务不会自动重放"
+    }
+
     @Synchronized fun gameState(): JSONObject {
         val s = remote()
         val game = (system(s, "game_status", JSONObject().put("package", packageName).put("monitor", settings.enabled("fps_monitor"))) as JSONObject)
+        game.optString("native_crash").takeIf { it.isNotBlank() }?.let { report ->
+            runCatching { java.io.File(context.filesDir, "python.log").appendText("\n${java.time.Instant.now()} $report\n") }
+        }
         AndroidSystemSettings.displayWarning = if (game.has("display_warning")) game.getString("display_warning") else if (game.optInt("display_flag_tier", -1) > 0) {
             "系统未授予独立后台显示权限：锁屏或熄屏会暂停后台游戏，操作游戏可能切换手机焦点。请保持亮屏运行。"
         } else ""
@@ -399,7 +433,7 @@ class MowerBridge(private val context: Context, private val token: String,
         val s = currentService()
         val maa = runCatching { JSONObject(s!!.maaRpc("{\"method\":\"maa_status\"}")).getJSONObject("result") }.getOrNull()
         return JSONObject().put("protocol", 1).put("connected", s != null)
-            .put("prepared", prepared && s?.asBinder() == serviceBinder)
+            .put("prepared", prepared && s?.asBinder() == serviceBinder && maa?.optBoolean("worker_lost") != true)
             .put("display_id", displayId).put("resolution", JSONArray(listOf(1920, 1080)))
             .put("backend", "background-display")
             .put("apk_version", com.aliothmoon.maameow.BuildConfig.VERSION_NAME).put("apk_code", com.aliothmoon.maameow.BuildConfig.VERSION_CODE)

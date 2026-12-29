@@ -46,6 +46,23 @@ int64_t GetFrameCount() {
     return g_arrivals.load(std::memory_order_acquire);
 }
 
+// The process and task checks ran outside this lock. Never overwrite a newer image.
+bool ClearStaleFrame(int64_t expected) {
+    std::lock_guard<std::mutex> lock(g_callbackMutex);
+    if (g_stopping.load() || expected <= 0 || GetFrameCount() != expected) return false;
+    auto &c = *g_capturer;
+    auto last = c.pending.image ? c.pending.arrived : c.publishedAt;
+    if (FrameClock::now() - last < std::chrono::milliseconds(500)) return false;
+    if (!PublishBlackFrame(expected)) return false;
+    c.previous = {};
+    c.pending = {};
+    c.published = expected;
+    c.publishedAt = FrameClock::now();
+    c.fallbackUntil.reset();
+    c.lastAcquireError.reset();
+    return true;
+}
+
 std::string CaptureDiagnostics() {
     std::unique_lock<std::mutex> lock(g_callbackMutex, std::try_to_lock);
     if (!lock.owns_lock()) return "capture=busy";

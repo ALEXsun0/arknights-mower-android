@@ -11,6 +11,7 @@ class AndroidSystemSettings(private val context: Context) {
         val defaults = linkedMapOf("mute_game" to false, "preview_sound" to true,
             "recover_game" to true, "use_vdm" to false, "wake_on_launch" to false,
             "dismiss_keyguard" to false, "keep_cpu_awake" to true, "keep_screen_on" to false, "keep_game_alive" to true,
+            "maa_worker" to false, "proximity_guard" to false,
             "wake_guard" to false, "xiaomi_keep_bright" to false,
             "auto_pip" to false, "show_touch" to false,
             "external_device_alerts" to false, "fps_monitor" to true, "low_fps_alert" to true, "disconnect_stop" to true,

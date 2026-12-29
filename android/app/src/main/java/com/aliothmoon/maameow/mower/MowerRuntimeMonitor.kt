@@ -60,13 +60,21 @@ class MowerRuntimeMonitor(
                 " display=${game.optInt("display_id", -1)} state=${game.optInt("display_state", 0)}" +
                 " valid=${game.optBoolean("display_valid")} alive=${game.optBoolean("alive")}" +
                 " on_display=${game.optBoolean("on_display")} maa=${game.optString("maa_version")}" +
-                " running=${game.optBoolean("maa_running")}"
+                " running=${game.optBoolean("maa_running")} worker=${game.optBoolean("maa_worker")}" +
+                " worker_lost=${game.optBoolean("worker_lost")} worker_failures=${game.optInt("worker_failures")}" +
+                " worker_error=${game.optString("worker_error")}"
             if (observation != lastDisplayObservation || game.optBoolean("maa_running")) {
                 lastDisplayObservation = observation
                 val message = "后台显示状态 $observation frame_count=${game.optLong("frame_count", -1)}" +
                     " ${game.optString("capture")} ${game.optString("touch")}"
                 android.util.Log.i("Mower", message)
                 runCatching { java.io.File(context.filesDir, "python.log").appendText("\n${java.time.Instant.now()} $message\n") }
+            }
+        }
+        if (game?.optBoolean("worker_lost") == true) {
+            runCatching { engine.recoverWorkerIfLost() }.onFailure {
+                AndroidSystemSettings.lastAction = it.message ?: "MAA 独立进程重载失败"
+                android.util.Log.w("Mower", "MAA 独立进程重载失败", it)
             }
         }
         gameFps = game?.optDouble("fps", -1.0)?.toFloat() ?: -1f

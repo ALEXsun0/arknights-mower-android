@@ -29,4 +29,5 @@ interface RemoteService {
     void cancelUnlockRecording() = 22;
     void setTouchMonitor(ITouchEventCallback callback) = 23;
     oneway void setPreviewPip(boolean pip) = 24;
+    int unlockWithProximityGuard(String kind, String credential, boolean test) = 25;
 }

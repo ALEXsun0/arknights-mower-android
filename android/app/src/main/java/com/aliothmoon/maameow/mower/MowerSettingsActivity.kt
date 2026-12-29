@@ -132,10 +132,12 @@ class MowerSettingsActivity : Activity() {
         }
         group("屏幕与唤醒", listOf(
             Triple("wake_on_launch", "启动游戏或 MAA 时唤醒手机", "启动前检查并唤醒屏幕；部分手机息屏会限制游戏渲染。"),
+            Triple("proximity_guard", "唤醒时临时关闭防误触（华为、荣耀）", "仅在防误触遮罩阻挡唤醒时开启。唤醒或解锁完成后恢复原设置。"),
             Triple("dismiss_keyguard", "自动解锁手机", "按本机设置使用滑动、录制操作或 PIN；失败后停止尝试。"),
             Triple("keep_screen_on", "查看 Mower 时保持亮屏", "仅在本应用前台生效，切换到其他应用后按系统设置熄屏。")
         ))
         group("后台游戏", listOf(
+            Triple("maa_worker", "MAA 独立进程（实验性）", "核心退出或调用超时时保留游戏画面并尝试重载核心。已中断的任务不会自动重放。重启服务后生效。"),
             Triple("use_vdm", "使用 VDM 虚拟屏（实验性）", "参考 MAA-Meow，需 Android 14 或更高版本；默认使用 Legacy。停止并重新启动服务后生效，创建失败时请关闭此项。"),
             Triple("mute_game", "自动静音游戏", "关闭明日方舟声音，不改变手机媒体音量；关闭后恢复原声音权限。"),
             Triple("preview_sound", "查看游戏时恢复声音", "打开游戏画面时恢复声音，返回后继续按静音设置运行。"),
@@ -191,6 +193,7 @@ class MowerSettingsActivity : Activity() {
         switches.forEach { (key, view) ->
             view.isChecked = settings.enabled(key)
             view.isEnabled = !busy && when (key) {
+                "proximity_guard" -> VendorSettings.huaweiOrHonor
                 "xiaomi_keep_bright" -> VendorSettings.xiaomi
                 "use_vdm" -> android.os.Build.VERSION.SDK_INT >= 34
                 "dismiss_keyguard" -> settings.enabled("wake_on_launch")
@@ -216,7 +219,7 @@ class MowerSettingsActivity : Activity() {
             else {
                 val state = engine.saveSystemSettings(snapshot)
                 if (!state.isNull("error")) state.getString("error")
-                else if (key == "use_vdm") "已保存；停止并重新启动服务后生效。"
+                else if (key == "use_vdm" || key == "maa_worker") "已保存；停止并重新启动服务后生效。"
                 else "已保存并应用。"
             }
         }
